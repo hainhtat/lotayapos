@@ -17,7 +17,7 @@ export { resolveCommissionRateBps };
 const transitions: Record<string, string[]> = { CREATED: ["PICKED_UP"], PICKED_UP: ["ASSIGNED"], ASSIGNED: ["OUT_FOR_DELIVERY"], OUT_FOR_DELIVERY: ["DELIVERED", "PARTIAL", "FAILED", "REJECTED"], PARTIAL: ["PENDING_RETURN"], FAILED: ["PENDING_RETURN"], REJECTED: ["PENDING_RETURN"], PENDING_RETURN: ["RETURNED"] };
 export const ALL_STATUSES = ["CREATED", "PICKED_UP", "ASSIGNED", "OUT_FOR_DELIVERY", "DELIVERED", "PARTIAL", "FAILED", "REJECTED", "PENDING_RETURN", "RETURNED"] as const;
 export const MONEY_BEARING_STATUSES = ["DELIVERED", "PARTIAL"] as const;
-export const MONEY_POSTED_SOURCE_TYPES = ["RIDER_COMMISSION", "RIDER_RECEIVABLE_RECOGNITION", "OS_PAID_TO_OS_FEE_RECEIVABLE", "PARTIAL_RETURN_COLLECTION", "OS_PARTIAL_RETURN_ADJUSTMENT", "DELIVERY_COLLECTION", "OS_PAID_TO_OS_CREDIT"] as const;
+export const MONEY_POSTED_SOURCE_TYPES = ["RIDER_COMMISSION", "RIDER_RECEIVABLE_RECOGNITION", "OS_PAID_TO_OS_FEE_RECEIVABLE", "OS_PAID_TO_OS_COMMISSION_OFFSET", "PARTIAL_RETURN_COLLECTION", "OS_PARTIAL_RETURN_ADJUSTMENT", "DELIVERY_COLLECTION", "OS_PAID_TO_OS_CREDIT"] as const;
 export const LINKED_MONEY_POSTED_SOURCE_TYPES = ["LINKED_RIDER_RECEIVABLE_RECOGNITION", "LINKED_RIDER_RECEIVABLE_COD", "LINKED_RIDER_RECEIVABLE_FEE", "LINKED_DELIVERY_COLLECTION", "LINKED_RIDER_COMMISSION", "LINKED_OS_SHORTFALL"] as const;
 export function isAllowedTransition(fromStatus: string, toStatus: string) { return transitions[fromStatus]?.includes(toStatus) ?? false; }
 export function canOverrideStatus(role: string) { return ["SUPERADMIN", "OPERATIONS_MANAGER", "DISPATCHER"].includes(role); }
@@ -189,6 +189,27 @@ async function recognizeRiderReceivable(tx: Prisma.TransactionClient, input: { s
   await assertCashbookOpen(tx, input.businessDate, input.hubId);
   await tx.journalEntry.create({ data: { sourceType: input.sourceType, sourceId: input.sourceId, hubId: input.hubId, businessDate: input.businessDate, description: input.description, lines: { create: recognition.lines } } });
   return tx.riderReceivableRecognition.create({ data: { sourceType: input.sourceType, sourceId: input.sourceId, riderId: input.riderId, hubId: input.hubId, businessDate: input.businessDate, codAmount: input.codAmount, deliveryFee: input.deliveryFee, commissionAmount: input.commissionAmount, receivableAmount: recognition.receivableAmount } });
+}
+
+async function offsetPaidToOsCommission(tx: Prisma.TransactionClient, input: { parcelId: string; trackingNumber: string; riderId: string; hubId: string; businessDate: Date; commissionAmount: number }) {
+  if (input.commissionAmount <= 0) return;
+  const sourceType = "OS_PAID_TO_OS_COMMISSION_OFFSET";
+  const sourceId = await nextVersionedJournalSourceId(tx, sourceType, input.parcelId);
+  if (!sourceId) return;
+  await assertCashbookOpen(tx, input.businessDate, input.hubId);
+  await tx.journalEntry.create({ data: {
+    sourceType, sourceId, hubId: input.hubId, businessDate: input.businessDate,
+    description: `Apply paid-to-OS rider commission for ${input.trackingNumber} to rider balance`,
+    lines: { create: [
+      { account: "RIDER_COMMISSION_PAYABLE", debit: input.commissionAmount, credit: 0 },
+      { account: "RIDER_RECEIVABLE", debit: 0, credit: input.commissionAmount },
+    ] },
+  } });
+  await tx.riderReceivableRecognition.create({ data: {
+    sourceType, sourceId, riderId: input.riderId, hubId: input.hubId, businessDate: input.businessDate,
+    codAmount: 0, deliveryFee: 0, commissionAmount: input.commissionAmount,
+    receivableAmount: -input.commissionAmount,
+  } });
 }
 export function validateConfiguredReason(reason: { code: string; outcome: string; noteRequired: boolean; active: boolean } | null, outcome: string, note?: string) {
   if (!reason || !reason.active || reason.outcome !== outcome) throw new ApiError(400, "INVALID_REASON_CODE", "Reason code is not active for this outcome");
@@ -907,34 +928,6 @@ async function updateStatusInTransaction(
       commissionAmount: 0,
       receivableAmount: -projection.receivableAmount,
     } });
-    const creditSourceId = await nextVersionedJournalSourceId(tx, "OS_PAID_TO_OS_CREDIT", parcel.id);
-    if (!creditSourceId) throw new ApiError(409, "PAID_TO_OS_ALREADY_POSTED", "Paid-to-OS credit is already posted for this parcel");
-    await assertCashbookOpen(tx, businessDate, parcelHubId);
-    const journal = await tx.journalEntry.create({ data: {
-      sourceType: "OS_PAID_TO_OS_CREDIT",
-      sourceId: creditSourceId,
-      hubId: parcelHubId,
-      businessDate,
-      description: `Paid-to-OS COD correction for ${parcel.trackingNumber}`,
-      lines: { create: [
-        { account: "OS_COD_PAYABLE", debit: parcel.codAmount, credit: 0 },
-        { account: "OS_BATCH_COD_CLEARING", debit: 0, credit: parcel.codAmount },
-      ] },
-    } });
-    await tx.osReturnCredit.create({ data: {
-      parcelId: parcel.id,
-      batchId: parcel.batchId,
-      shopId: parcel.batch.shopId,
-      hubId: parcelHubId,
-      amount: parcel.codAmount,
-      codAmount: parcel.codAmount,
-      feeAmount: 0,
-      kind: "PAID_TO_OS",
-      businessDate,
-      idempotencyKey: `paid-to-os:${creditSourceId}`,
-      postedBy: actor.id,
-      journalEntryId: journal.id,
-    } });
     await tx.parcel.update({ where: { id: parcel.id }, data: { collectionMode: "PAID_BY_OS", paidToOsFeeIncluded: false } });
     await tx.statusHistory.create({ data: {
       parcelId: parcel.id,
@@ -1098,22 +1091,6 @@ async function updateStatusInTransaction(
         }
       }
       if (toStatus === "DELIVERED" && collectionMode === "PAID_BY_OS") {
-        const feeAmount = paidToOsFeeIncluded ? (parcel.deliveryFee ?? 0) : 0;
-        const creditAmount = parcel.codAmount + feeAmount;
-        const creditSourceId = await nextVersionedJournalSourceId(tx, "OS_PAID_TO_OS_CREDIT", parcel.id);
-        if (creditSourceId && creditAmount > 0) {
-          await assertCashbookOpen(tx, businessDate, parcelHubId);
-          const journal = await tx.journalEntry.create({ data: {
-            sourceType: "OS_PAID_TO_OS_CREDIT", sourceId: creditSourceId, hubId: parcelHubId, businessDate,
-            description: `Paid-to-OS credit for ${parcel.trackingNumber}${feeAmount ? " (includes delivery fee)" : ""}`,
-            lines: { create: [
-              { account: "OS_COD_PAYABLE", debit: creditAmount, credit: 0 },
-              ...(parcel.codAmount ? [{ account: "OS_BATCH_COD_CLEARING", debit: 0, credit: parcel.codAmount }] : []),
-              ...(feeAmount ? [{ account: "DELIVERY_FEE_REVENUE", debit: 0, credit: feeAmount }] : []),
-            ] },
-          } });
-          await tx.osReturnCredit.create({ data: { parcelId: parcel.id, batchId: parcel.batchId, shopId: parcel.batch.shopId, hubId: parcelHubId, amount: creditAmount, codAmount: parcel.codAmount, feeAmount, kind: "PAID_TO_OS", businessDate, idempotencyKey: `paid-to-os:${creditSourceId}`, postedBy: actor.id, journalEntryId: journal.id } });
-        }
         // Fee stays with the rider when OS credit is COD-only (non-linked, assigned).
         if (!parcel.linkGroupId && !paidToOsFeeIncluded && (parcel.deliveryFee ?? 0) > 0) {
           const feeReceivableSourceId = await nextVersionedJournalSourceId(tx, "OS_PAID_TO_OS_FEE_RECEIVABLE", parcel.id);
@@ -1130,6 +1107,12 @@ async function updateStatusInTransaction(
               description: `Paid-to-OS fee receivable for ${parcel.trackingNumber}`,
             });
           }
+        }
+        if (!parcel.linkGroupId && paidToOsFeeIncluded) {
+          await offsetPaidToOsCommission(tx, {
+            parcelId: parcel.id, trackingNumber: parcel.trackingNumber,
+            riderId: parcel.riderId, hubId: parcelHubId, businessDate, commissionAmount,
+          });
         }
       }
       if (toStatus === "DELIVERED" && collectionMode === "CASH_RECEIPT_EXCEPTION" && !parcel.linkGroupId) {
@@ -1215,18 +1198,6 @@ async function updateStatusInTransaction(
             });
           }
         }
-      }
-    }
-    // ERP can mark an unassigned historical parcel as delivered. It still
-    // creates the OS credit, but naturally has no rider way/commission.
-    if (toStatus === "DELIVERED" && !parcel.riderId && collectionMode === "PAID_BY_OS") {
-      const feeAmount = paidToOsFeeIncluded ? (parcel.deliveryFee ?? 0) : 0;
-      const creditAmount = parcel.codAmount + feeAmount;
-      const creditSourceId = await nextVersionedJournalSourceId(tx, "OS_PAID_TO_OS_CREDIT", parcel.id);
-      if (creditSourceId && creditAmount > 0) {
-        await assertCashbookOpen(tx, businessDate, parcelHubId);
-        const journal = await tx.journalEntry.create({ data: { sourceType: "OS_PAID_TO_OS_CREDIT", sourceId: creditSourceId, hubId: parcelHubId, businessDate, description: `Paid-to-OS credit for ${parcel.trackingNumber}${feeAmount ? " (includes delivery fee)" : ""}`, lines: { create: [{ account: "OS_COD_PAYABLE", debit: creditAmount, credit: 0 }, ...(parcel.codAmount ? [{ account: "OS_BATCH_COD_CLEARING", debit: 0, credit: parcel.codAmount }] : []), ...(feeAmount ? [{ account: "DELIVERY_FEE_REVENUE", debit: 0, credit: feeAmount }] : [])] } } });
-        await tx.osReturnCredit.create({ data: { parcelId: parcel.id, batchId: parcel.batchId, shopId: parcel.batch.shopId, hubId: parcelHubId, amount: creditAmount, codAmount: parcel.codAmount, feeAmount, kind: "PAID_TO_OS", businessDate, idempotencyKey: `paid-to-os:${creditSourceId}`, postedBy: actor.id, journalEntryId: journal.id } });
       }
     }
     return tx.parcel.findUniqueOrThrow({ where: { id } });
@@ -1333,6 +1304,73 @@ async function hasActiveFeeReceivable(tx: Prisma.TransactionClient, parcelId: st
     if (await journalEntryIsUnreversed(tx, entry.id)) return true;
   }
   return false;
+}
+
+/** Repair fee-included paid-to-OS deliveries posted before commission offsets existed. */
+export async function backfillPaidToOsCommissionOffsets(options?: { trackingNumbers?: string[]; dryRun?: boolean }) {
+  const trackingNumbers = options?.trackingNumbers?.filter(Boolean) ?? [];
+  const candidates = await prisma.parcel.findMany({
+    where: {
+      status: "DELIVERED", collectionMode: "PAID_BY_OS", paidToOsFeeIncluded: true,
+      riderId: { not: null }, linkGroupId: null,
+      ...(trackingNumbers.length ? { trackingNumber: { in: trackingNumbers } } : {}),
+    },
+    select: {
+      id: true, trackingNumber: true, riderId: true,
+      batch: { select: { hubId: true } },
+      ways: { where: { outcome: "DELIVERED" }, orderBy: [{ completedAt: "desc" }, { startedAt: "desc" }], take: 1, select: { commissionAmount: true } },
+    },
+  });
+  const businessDate = new Date();
+  businessDate.setUTCHours(0, 0, 0, 0);
+  const posted: Array<{ trackingNumber: string; commissionAmount: number }> = [];
+  const skipped: Array<{ trackingNumber: string; reason: string }> = [];
+  for (const parcel of candidates) {
+    const commissionAmount = parcel.ways[0]?.commissionAmount ?? 0;
+    if (!parcel.riderId || !parcel.batch.hubId || commissionAmount <= 0) {
+      skipped.push({ trackingNumber: parcel.trackingNumber, reason: "no_rider_hub_or_commission" });
+      continue;
+    }
+    const commissionEntries = await prisma.journalEntry.findMany({
+      where: { sourceType: "RIDER_COMMISSION", OR: [{ sourceId: parcel.id }, { sourceId: { startsWith: `${parcel.id}:` } }] },
+      select: { id: true },
+    });
+    const hasCommission = await prisma.$transaction(async (tx) => {
+      for (const entry of commissionEntries) if (await journalEntryIsUnreversed(tx, entry.id)) return true;
+      return false;
+    });
+    if (!hasCommission) {
+      skipped.push({ trackingNumber: parcel.trackingNumber, reason: "commission_journal_missing" });
+      continue;
+    }
+    const existing = await prisma.journalEntry.findMany({
+      where: { sourceType: "OS_PAID_TO_OS_COMMISSION_OFFSET", OR: [{ sourceId: parcel.id }, { sourceId: { startsWith: `${parcel.id}:` } }] },
+      select: { id: true },
+    });
+    if (existing.length && await prisma.$transaction(async (tx) => {
+      for (const entry of existing) if (await journalEntryIsUnreversed(tx, entry.id)) return true;
+      return false;
+    })) {
+      skipped.push({ trackingNumber: parcel.trackingNumber, reason: "already_offset" });
+      continue;
+    }
+    if (options?.dryRun) {
+      posted.push({ trackingNumber: parcel.trackingNumber, commissionAmount });
+      continue;
+    }
+    const didPost = await serializableTransaction(async (tx) => {
+      const current = await tx.parcel.findUnique({ where: { id: parcel.id }, select: { status: true, collectionMode: true, paidToOsFeeIncluded: true } });
+      if (current?.status !== "DELIVERED" || current.collectionMode !== "PAID_BY_OS" || !current.paidToOsFeeIncluded) return false;
+      await offsetPaidToOsCommission(tx, {
+        parcelId: parcel.id, trackingNumber: parcel.trackingNumber, riderId: parcel.riderId!,
+        hubId: parcel.batch.hubId!, businessDate, commissionAmount,
+      });
+      return true;
+    });
+    if (didPost) posted.push({ trackingNumber: parcel.trackingNumber, commissionAmount });
+    else skipped.push({ trackingNumber: parcel.trackingNumber, reason: "already_offset_or_changed" });
+  }
+  return { scanned: candidates.length, posted, skipped, dryRun: Boolean(options?.dryRun) };
 }
 
 /**

@@ -1,6 +1,7 @@
 import type { RequestHandler } from "express";
 import * as service from "../services/operations.service.js";
 import * as parcelService from "../services/parcel.service.js";
+import { confirmPaidToOsReceipt } from "../services/paid-to-os-confirmation.service.js";
 import { suggestParcelLocations } from "../services/parcel-location-suggestions.service.js";
 import { suggestParcelLinks } from "../services/parcel-link-suggestions.service.js";
 import { generateDispatchManifestPdf } from "../utils/manifest-pdf.js";
@@ -49,6 +50,7 @@ export const postPickupAdvances: RequestHandler = async (req, res) => res.json({
 export const finalizeBatch: RequestHandler = async (req, res) => res.json({ success: true, data: await service.finalizeBatch(String(req.params.id), actor(req)) });
 export const alerts: RequestHandler = async (req, res) => res.json({ success: true, data: await service.listAlerts(actor(req)) });
 export const walletAlerts: RequestHandler = async (req, res) => res.json({ success: true, data: await service.listNegativeWalletAlerts(actor(req)) });
+export const confirmPaidToOs: RequestHandler = async (req, res) => res.json({ success: true, data: await confirmPaidToOsReceipt(String(req.params.id), req.body, actor(req)) });
 export const acknowledgeAlert: RequestHandler = async (req, res) => res.json({ success: true, data: await service.acknowledgeAlert(String(req.params.id), actor(req)) });
 
 export const bulkAssign: RequestHandler = async (req, res) => {

@@ -209,6 +209,11 @@ export async function previewOsSettlement(input: { shopId: string; hubId?: strin
   if (batches.some((batch) => batch.settlementLinks.length > 0)) throw new ApiError(409, "BATCH_ALREADY_SETTLED", "One or more batches are already in a posted settlement");
   const incomplete = batches.find((batch) => batch.parcels.some((parcel) => !["DELIVERED", "PARTIAL", "RETURNED", "CANCELLED"].includes(parcel.status)));
   if (incomplete) throw new ApiError(409, "BATCH_NOT_COMPLETE", `Batch ${incomplete.label} still has unresolved parcels`);
+  const unconfirmedPaidToOs = await prisma.parcel.findMany({ where: { id: { in: batches.flatMap((batch) => batch.parcels.map((parcel) => parcel.id)) }, status: "DELIVERED", collectionMode: "PAID_BY_OS" }, select: { id: true } });
+  if (unconfirmedPaidToOs.length) {
+    const confirmed = await prisma.osReturnCredit.findMany({ where: { parcelId: { in: unconfirmedPaidToOs.map((parcel) => parcel.id) }, kind: "PAID_TO_OS", status: "POSTED" }, select: { parcelId: true } });
+    if (confirmed.length !== unconfirmedPaidToOs.length) throw new ApiError(409, "PAID_TO_OS_RECEIPT_PENDING", "Confirm OS receipt for every Paid to OS delivery before settling this batch");
+  }
   const priorSettledReturns = await prisma.osSettlement.aggregate({
     where: {
       shopId: input.shopId,
@@ -303,6 +308,11 @@ export async function postOsSettlement(input: OsSettlementInput, actor: FinanceA
       where: { id: { in: batchIds } },
       include: { parcels: { select: { id: true, status: true, codAmount: true, actualCodCollected: true, deliveryFee: true, paidToOsFeeIncluded: true, advanceAmount: true } } },
     });
+    const paidToOsParcels = await tx.parcel.findMany({ where: { batchId: { in: batchIds }, status: "DELIVERED", collectionMode: "PAID_BY_OS" }, select: { id: true } });
+    if (paidToOsParcels.length) {
+      const confirmed = await tx.osReturnCredit.findMany({ where: { parcelId: { in: paidToOsParcels.map((parcel) => parcel.id) }, kind: "PAID_TO_OS", status: "POSTED" }, select: { parcelId: true } });
+      if (confirmed.length !== paidToOsParcels.length) throw new ApiError(409, "PAID_TO_OS_RECEIPT_PENDING", "Confirm OS receipt for every Paid to OS delivery before settling this batch");
+    }
     const liveCredits = await sumUnreversedCreditsToOsAdvanceReceivableByParcel(
       tx,
       liveBatches.flatMap((batch) => batch.parcels.map((parcel) => parcel.id)),

@@ -2,13 +2,14 @@ import request from "supertest";
 import { app } from "../src/app.js";
 import { prisma } from "../src/config/database.js";
 import { signAccessToken } from "../src/utils/jwt.js";
-import { backfillMissingPaidToOsFeeReceivables } from "../src/services/parcel.service.js";
+import { backfillMissingPaidToOsFeeReceivables, backfillPaidToOsCommissionOffsets } from "../src/services/parcel.service.js";
 
 describe("OUT_FOR_DELIVERY to DELIVERED without open delivery way", () => {
   const suffix = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
   const hubId = `ofd-hub-${suffix}`;
   const shopId = `ofd-shop-${suffix}`;
   const dispatcherId = `ofd-dispatcher-${suffix}`;
+  const financeId = `ofd-finance-${suffix}`;
   const riderUserId = `ofd-rider-user-${suffix}`;
   const riderId = `ofd-rider-${suffix}`;
   const batchId = `ofd-batch-${suffix}`;
@@ -30,6 +31,7 @@ describe("OUT_FOR_DELIVERY to DELIVERED without open delivery way", () => {
       role: "DISPATCHER",
       tokenVersion: 0,
     });
+  const financeToken = () => signAccessToken({ sub: financeId, email: `finance-${suffix}@example.com`, role: "FINANCE", tokenVersion: 0 });
 
   beforeAll(async () => {
     await prisma.hub.create({ data: { id: hubId, name: `OFD hub ${suffix}` } });
@@ -46,6 +48,7 @@ describe("OUT_FOR_DELIVERY to DELIVERED without open delivery way", () => {
         active: true,
       },
     });
+    await prisma.user.create({ data: { id: financeId, name: "Finance", email: `finance-${suffix}@example.com`, username: `finance-${suffix}`, passwordHash: "test-only", role: "FINANCE", hubId, active: true } });
     for (const [userId, id, name] of [
       [riderUserId, riderId, "Rider"],
       [otherRiderUserId, otherRiderId, "Other Rider"],
@@ -288,7 +291,7 @@ describe("OUT_FOR_DELIVERY to DELIVERED without open delivery way", () => {
     await prisma.parcel.deleteMany({ where: { id: { in: parcelIds } } });
     await prisma.batch.deleteMany({ where: { id: batchId } });
     await prisma.rider.deleteMany({ where: { id: { in: [riderId, otherRiderId] } } });
-    await prisma.user.deleteMany({ where: { id: { in: [dispatcherId, riderUserId, otherRiderUserId] } } });
+    await prisma.user.deleteMany({ where: { id: { in: [dispatcherId, financeId, riderUserId, otherRiderUserId] } } });
     await prisma.onlineShop.deleteMany({ where: { id: shopId } });
     await prisma.hub.deleteMany({ where: { id: hubId } });
   });
@@ -340,7 +343,7 @@ describe("OUT_FOR_DELIVERY to DELIVERED without open delivery way", () => {
     expect(recognition).toMatchObject({ riderId, codAmount: 10000, deliveryFee: 2000, commissionAmount: 800 });
   });
 
-  test("posts OS credit for paid-to-OS delivery without wallet receipt", async () => {
+  test("holds paid-to-OS credit until Finance confirms receipt", async () => {
     const response = await request(app)
       .post(`/api/v1/parcels/${parcelPaidToOsId}/status`)
       .set("Authorization", `Bearer ${dispatcherToken()}`)
@@ -355,6 +358,18 @@ describe("OUT_FOR_DELIVERY to DELIVERED without open delivery way", () => {
     expect(response.body.data.collectionMode).toBe("PAID_BY_OS");
     expect(response.body.data.paidToOsFeeIncluded).toBe(false);
 
+    expect(await prisma.osReturnCredit.findUnique({ where: { parcelId: parcelPaidToOsId } })).toBeNull();
+    expect(await prisma.journalEntry.findUnique({ where: { sourceType_sourceId: { sourceType: "OS_PAID_TO_OS_CREDIT", sourceId: parcelPaidToOsId } } })).toBeNull();
+    const forbidden = await request(app).post(`/api/v1/operations/parcels/${parcelPaidToOsId}/paid-to-os/confirm`)
+      .set("Authorization", `Bearer ${dispatcherToken()}`).send({ businessDate: "2026-08-14", idempotencyKey: `confirm-${parcelPaidToOsId}` });
+    expect(forbidden.status).toBe(403);
+    const confirmation = await request(app).post(`/api/v1/operations/parcels/${parcelPaidToOsId}/paid-to-os/confirm`)
+      .set("Authorization", `Bearer ${financeToken()}`).send({ businessDate: "2026-08-14", idempotencyKey: `confirm-${parcelPaidToOsId}` });
+    expect(confirmation.status).toBe(200);
+    expect(confirmation.body.data).toMatchObject({ amount: 164000, alreadyConfirmed: false });
+    const repeat = await request(app).post(`/api/v1/operations/parcels/${parcelPaidToOsId}/paid-to-os/confirm`)
+      .set("Authorization", `Bearer ${financeToken()}`).send({ businessDate: "2026-08-14", idempotencyKey: `confirm-${parcelPaidToOsId}` });
+    expect(repeat.body.data).toMatchObject({ creditId: confirmation.body.data.creditId, alreadyConfirmed: true });
     const credit = await prisma.osReturnCredit.findUnique({ where: { parcelId: parcelPaidToOsId } });
     expect(credit).toMatchObject({
       amount: 164000,
@@ -418,6 +433,10 @@ describe("OUT_FOR_DELIVERY to DELIVERED without open delivery way", () => {
     expect(response.status).toBe(200);
     expect(response.body.data.paidToOsFeeIncluded).toBe(true);
 
+    expect(await prisma.osReturnCredit.findUnique({ where: { parcelId: parcelPaidToOsFeeId } })).toBeNull();
+    const confirmation = await request(app).post(`/api/v1/operations/parcels/${parcelPaidToOsFeeId}/paid-to-os/confirm`)
+      .set("Authorization", `Bearer ${financeToken()}`).send({ businessDate: "2026-08-14", idempotencyKey: `confirm-${parcelPaidToOsFeeId}` });
+    expect(confirmation.status).toBe(200);
     const credit = await prisma.osReturnCredit.findUnique({ where: { parcelId: parcelPaidToOsFeeId } });
     expect(credit).toMatchObject({
       amount: 83000,
@@ -446,6 +465,23 @@ describe("OUT_FOR_DELIVERY to DELIVERED without open delivery way", () => {
       where: { sourceType: "OS_PAID_TO_OS_FEE_RECEIVABLE", sourceId: { startsWith: parcelPaidToOsFeeId } },
     });
     expect(feeReceivable).toBeNull();
+    const commissionOffset = await prisma.riderReceivableRecognition.findUnique({
+      where: { sourceType_sourceId: { sourceType: "OS_PAID_TO_OS_COMMISSION_OFFSET", sourceId: parcelPaidToOsFeeId } },
+    });
+    expect(commissionOffset).toMatchObject({
+      riderId, codAmount: 0, deliveryFee: 0, commissionAmount: 1200, receivableAmount: -1200,
+    });
+    const offsetJournal = await prisma.journalEntry.findUnique({
+      where: { sourceType_sourceId: { sourceType: "OS_PAID_TO_OS_COMMISSION_OFFSET", sourceId: parcelPaidToOsFeeId } },
+      include: { lines: true },
+    });
+    expect(offsetJournal?.lines).toEqual(expect.arrayContaining([
+      expect.objectContaining({ account: "RIDER_COMMISSION_PAYABLE", debit: 1200, credit: 0 }),
+      expect.objectContaining({ account: "RIDER_RECEIVABLE", debit: 0, credit: 1200 }),
+    ]));
+    const retry = await backfillPaidToOsCommissionOffsets({ trackingNumbers: [`OFD-PAID-OS-FEE-${suffix}`] });
+    expect(retry.posted).toEqual([]);
+    expect(retry.skipped).toEqual([{ trackingNumber: `OFD-PAID-OS-FEE-${suffix}`, reason: "already_offset" }]);
 
     const handover = await request(app)
       .post("/api/v1/operations/parcels/paid-to-os/preview")

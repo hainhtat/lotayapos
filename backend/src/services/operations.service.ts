@@ -1105,6 +1105,11 @@ export async function buildPaidToOsHandover(input: PaidToOsHandoverQuery, actor:
     take: 501,
   });
   if (parcels.length > 500) throw new ApiError(400, "BATCH_TOO_LARGE", "Paid-to-OS handover may include at most 500 parcels");
+  const credits = await prisma.osReturnCredit.findMany({
+    where: { parcelId: { in: parcels.map((parcel) => parcel.id) }, kind: "PAID_TO_OS", status: "POSTED" },
+    select: { id: true, parcelId: true, createdAt: true },
+  });
+  const confirmedByParcel = new Map(credits.map((credit) => [credit.parcelId, credit]));
 
   const byRider = new Map<string, { riderName: string; hubName?: string; parcels: typeof parcels }>();
   for (const parcel of parcels) {
@@ -1134,12 +1139,15 @@ export async function buildPaidToOsHandover(input: PaidToOsHandoverQuery, actor:
       codAmount: parcel.codAmount,
       deliveryFee: parcel.deliveryFee,
       paidToOsFeeIncluded: parcel.paidToOsFeeIncluded,
+      handoverStatus: confirmedByParcel.has(parcel.id) ? "CONFIRMED" as const : "PENDING" as const,
+      creditId: confirmedByParcel.get(parcel.id)?.id ?? null,
+      confirmedAt: confirmedByParcel.get(parcel.id)?.createdAt.toISOString() ?? null,
       zone: parcel.zone,
       township: parcel.township,
       status: parcel.status,
       batchLabel: `${parcel.batch.label} (${parcel.batch.pickupDate.toISOString().slice(0, 10)})`,
       shopName: parcel.batch.shop.name,
-      note: parcel.paidToOsFeeIncluded ? "Fee included in OS credit" : "Fee with rider",
+      note: `${confirmedByParcel.has(parcel.id) ? "OS receipt confirmed; credit posted" : "Awaiting OS receipt; credit pending"}; ${parcel.paidToOsFeeIncluded ? "fee included" : "fee with rider"}`,
     })),
   }));
 

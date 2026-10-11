@@ -129,7 +129,9 @@ describe("OperationsPage", () => {
 
   it("accepts a nested return queue item list during an API rollout", async () => {
     apiRawMock.mockResolvedValue({ json: async () => ({ data: { items: [] } }) });
-    apiMock.mockResolvedValue({ data: { riders: [], shops: [] } });
+    apiMock.mockImplementation((path: string) => path === "/operations/parcels/paid-to-os/preview"
+      ? Promise.resolve({ data: { parcelCount: 0, totalCod: 0, totalFees: 0, sections: [] } })
+      : Promise.resolve({ data: { riders: [], shops: [] } }));
     renderReturnsPage();
     expect(await screen.findByText("Nothing here yet")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Return to OS" })).toBeInTheDocument();
@@ -926,6 +928,7 @@ describe("OperationsPage", () => {
                     codAmount: 50000,
                     deliveryFee: 3000,
                     paidToOsFeeIncluded: true,
+                    handoverStatus: "PENDING",
                   },
                 ],
               },
@@ -956,7 +959,18 @@ describe("OperationsPage", () => {
     expect(screen.getByRole("button", { name: "View parcel details TRK-PAID" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "View parcel details TRK-RETURN" })).toBeInTheDocument();
     expect(screen.getByText("1 parcels · COD 50,000 MMK · fees 3,000 MMK")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Paid to OS deliveries" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "OS handover parcels" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Type" })).toBeInTheDocument();
+    expect(screen.getAllByText("Physical returns")).toHaveLength(1);
+    expect(screen.getAllByText("Paid to OS deliveries")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm received by OS" }));
+    const receiptDialog = screen.getByRole("dialog", { name: "Confirm received by OS" });
+    expect(within(receiptDialog).getByText(/53,000 MMK/)).toBeInTheDocument();
+    fireEvent.click(within(receiptDialog).getByRole("button", { name: "Confirm received by OS" }));
+    await waitFor(() => expect(apiMock).toHaveBeenCalledWith(
+      "/operations/parcels/parcel-paid/paid-to-os/confirm",
+      expect.objectContaining({ method: "POST", body: expect.any(String) }),
+    ));
     expect(screen.getByRole("button", { name: "Download combined OS handover PDF" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Download Paid to OS PDF" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByLabelText("TRK-RETURN"));
@@ -986,7 +1000,7 @@ describe("OperationsPage", () => {
     expect(await screen.findByRole("heading", { name: "Return to OS" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Dispatch queue" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Assign & dispatch (0)" })).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Physical returns" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "OS handover parcels" })).toBeInTheDocument();
   });
 
   it("requests server sorting across pages and resets to page one when the sort changes", async () => {

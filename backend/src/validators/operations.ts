@@ -126,6 +126,11 @@ export const paidToOsHandoverValidation = [
   body("dateTo").optional().matches(/^\d{4}-\d{2}-\d{2}$/).withMessage("dateTo must be YYYY-MM-DD").bail().isISO8601({ strict: true }),
 ];
 
+export const confirmPaidToOsValidation = [
+  body("businessDate").matches(/^\d{4}-\d{2}-\d{2}$/).withMessage("businessDate must be YYYY-MM-DD").bail().isISO8601({ strict: true }),
+  body("idempotencyKey").isString().trim().isLength({ min: 8, max: 120 }),
+];
+
 export const combinedOsHandoverValidation = [
   body("parcelIds").optional().isArray({ max: 500 }),
   body("parcelIds.*").optional().isString().trim().notEmpty(),
