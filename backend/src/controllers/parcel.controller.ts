@@ -21,6 +21,7 @@ export const list: RequestHandler = async (req, res) => {
   trackingNumber: typeof req.query.trackingNumber === "string" ? req.query.trackingNumber : undefined,
   orderId: typeof req.query.orderId === "string" ? req.query.orderId : undefined,
   customerName: typeof req.query.customerName === "string" ? req.query.customerName : undefined,
+  search: typeof req.query.q === "string" ? req.query.q : undefined,
   shopId: typeof req.query.shopId === "string" ? req.query.shopId : undefined,
   status: typeof req.query.status === "string" ? req.query.status : undefined,
   reasonCode: typeof req.query.reasonCode === "string" ? req.query.reasonCode : undefined,

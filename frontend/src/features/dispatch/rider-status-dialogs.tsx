@@ -3,7 +3,7 @@ import { X } from "lucide-react";
 import type { useDispatchController } from "./use-dispatch-controller";
 const control = "rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 outline-none transition focus:border-[#1598ef] focus:ring-2 focus:ring-[#1598ef]/20 dark:border-white/10 dark:bg-[#121416] dark:text-slate-100";
 export function RiderStatusDialogs({ model }: { model: ReturnType<typeof useDispatchController> }) {
-  const { t, message, reasonCode, partial, setPartial, correctingRider, setCorrectingRider, correctRiderId, setCorrectRiderId, correctReason, setCorrectReason, actualCod, setActualCod, collectionWallet, setCollectionWallet, setReasonCode, reasonNote, setReasonNote, reasons, reasonLabel, selectedReason, partialReasons, correctRider, savePartial, riders } = model;
+  const { t, message, reasonCode, partial, setPartial, correctingRider, setCorrectingRider, correctRiderId, setCorrectRiderId, correctReason, setCorrectReason, actualCod, setActualCod, setReasonCode, reasonNote, setReasonNote, reasons, reasonLabel, selectedReason, partialReasons, correctRider, savePartial, riders } = model;
   return <>
       {correctingRider && (
         <ModalPortal><div role="dialog" aria-modal="true" aria-labelledby="correct-rider-title" className="fixed inset-0 z-[100] grid place-items-center overflow-y-auto bg-black/40 p-4">
@@ -91,7 +91,6 @@ export function RiderStatusDialogs({ model }: { model: ReturnType<typeof useDisp
               e.preventDefault();
               if (
                 actualCod === "" ||
-                !collectionWallet ||
                 !reasonCode ||
                 (selectedReason?.noteRequired && !reasonNote.trim()) ||
                 Number(actualCod) < 0 ||
@@ -152,21 +151,6 @@ export function RiderStatusDialogs({ model }: { model: ReturnType<typeof useDisp
                 className={`${control} mt-2 w-full`}
               />
             </label>
-            <label className="mt-4 block text-sm font-bold">
-              {t("collectionWallet")}
-              <select
-                aria-label={t("collectionWallet")}
-                required
-                value={collectionWallet}
-                onChange={(e) => setCollectionWallet(e.target.value)}
-                className={`${control} mt-2 w-full`}
-              >
-                <option value="">{t("selectWallet")}</option>
-                <option value="CASH">{t("walletCash")}</option>
-                <option value="KBZ_PAY">{t("walletKbzPay")}</option>
-                <option value="WAVE_PAY">{t("walletWavePay")}</option>
-              </select>
-            </label>
             {Number(actualCod) > partial.codAmount && (
               <p className="mt-2 text-sm text-rose-500">{t("codCannotExceedOriginal")}</p>
             )}
@@ -179,7 +163,6 @@ export function RiderStatusDialogs({ model }: { model: ReturnType<typeof useDisp
                 disabled={
                   savePartial.isPending ||
                   actualCod === "" ||
-                  !collectionWallet ||
                   !reasonCode ||
                   (selectedReason?.noteRequired && !reasonNote.trim()) ||
                   Number(actualCod) > partial.codAmount

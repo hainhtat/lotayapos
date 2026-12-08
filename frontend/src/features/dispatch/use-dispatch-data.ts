@@ -23,10 +23,10 @@ function masterData(data: unknown): MasterData {
 }
 
 export function useDispatchData(filters: Filters, page: number, editing: Parcel | null, townshipId: string) {
-  const debouncedTextFilters=useDebouncedValue({trackingNumber:filters.trackingNumber,orderId:filters.orderId,customerName:filters.customerName,township:filters.township},350);
-  const queryFilters={...filters,...debouncedTextFilters};
+  const debouncedTextFilters=useDebouncedValue({q:filters.q,trackingNumber:filters.trackingNumber,orderId:filters.orderId,customerName:filters.customerName,township:filters.township},350);
+  const queryFilters={...filters,...debouncedTextFilters,q:debouncedTextFilters.q.trim()};
   const query = Object.entries(queryFilters)
-    .filter(([key, value]) => key !== "showCompleted" && value)
+    .filter(([key, value]) => key !== "showCompleted" && value && (key !== "q" || value.trim().length >= 2))
     .map(([key, value]) => [key === "from" ? "dateFrom" : key === "to" ? "dateTo" : key, value]);
   const queryString = new URLSearchParams([...query, ["page", String(page)], ["pageSize", "100"], ["excludeVoided", "true"], ["excludeCompleted", String(filters.showCompleted !== "true")]]).toString();
 
@@ -41,6 +41,10 @@ export function useDispatchData(filters: Filters, page: number, editing: Parcel 
       return { items: responseItems<Parcel>(body.data, "parcel"), pagination: body.pagination };
     },
   });
+  const isSearchTooShort = filters.q.trim().length === 1;
+  const isSearchDebouncing = (Object.keys(debouncedTextFilters) as Array<keyof typeof debouncedTextFilters>).some(
+    (key) => (filters[key] ?? "").trim() !== debouncedTextFilters[key].trim(),
+  );
   const overdueUnsent = useQuery({
     queryKey: ["overdue-unsent", 3],
     queryFn: () => apiRaw("/operations/parcels/overdue-unsent?days=3&pageSize=100").then(async response => {
@@ -72,7 +76,7 @@ export function useDispatchData(filters: Filters, page: number, editing: Parcel 
       api<Zone[]>(`/master-data/locations/zones?townshipId=${encodeURIComponent(townshipId)}`).then((r) => r.data),
   });
 
-  return { queryString, parcels, overdueUnsent, masters, batches, reasons, townships, editZones };
+  return { queryString, parcels, overdueUnsent, masters, batches, reasons, townships, editZones, isSearchTooShort, isSearchDebouncing };
 }
 
 export function useDispatchPreviews({ manifestBody, manifestOpen, selectedParcelIds, returnListOpen, returnListEligible, includePaidToOsHandover, canPaidToOsHandover, paidToOsHandoverBody }: {

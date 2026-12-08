@@ -88,6 +88,14 @@ export async function finalizeAutomaticBatchAccounting(
   actorId: string,
 ) {
   await acquireOsCreditAllocationLock(tx, batch.shopId, batch.hubId);
+  const postedAdvance = (await postedAdvanceByBatch(tx, [batch.id])).get(batch.id) ?? 0;
+  if (postedAdvance !== batch.advancePaid) {
+    throw new ApiError(409, "BATCH_ADVANCE_RECONCILIATION_REQUIRED", "Posted batch advance does not match the saved pickup advance; repost or reconcile it before finalization", {
+      batchId: batch.id,
+      savedAdvancePaid: batch.advancePaid,
+      postedAdvance,
+    });
+  }
   const obligation = await syncBatchObligation(tx, batch.id, actorId);
   const positionBeforeCredit = Math.max(0, obligation.originalCod - batch.advancePaid);
   const carryForwardCredit = Math.max(0, batch.advancePaid - obligation.originalCod);
@@ -206,7 +214,7 @@ export async function accountRows(db: Db, input: { shopId?: string; hubId: strin
   const batchIds = obligations.map((row) => row.batchId);
   const [allocations, returnCreditRecords, advances, consumedCredits, advanceCreditAllocations, legacySettlements] = await Promise.all([
     db.osPaymentAllocation.findMany({ where: { batchId: { in: batchIds }, payment: { status: "POSTED" } }, select: { batchId: true, amount: true } }),
-    db.osReturnCredit.findMany({ where: { batchId: { in: batchIds } }, select: { id: true, parcelId: true, batchId: true, amount: true, kind: true, status: true } }),
+    db.osReturnCredit.findMany({ where: { batchId: { in: batchIds } }, select: { id: true, parcelId: true, batchId: true, amount: true, codAmount: true, feeAmount: true, kind: true, status: true } }),
     postedAdvanceByBatch(db, batchIds),
     db.osCreditAllocation.findMany({ where: { credit: { ...(input.shopId ? { shopId: input.shopId } : {}), hubId: input.hubId }, payment: { status: "POSTED" } }, select: { creditId: true, amount: true } }),
     db.osAdvanceCreditAllocation.findMany({ where: { credit: { ...(input.shopId ? { shopId: input.shopId } : {}), hubId: input.hubId } }, select: { creditId: true, batchId: true, amount: true } }),
@@ -214,7 +222,7 @@ export async function accountRows(db: Db, input: { shopId?: string; hubId: strin
   ]);
   const returnCredits = returnCreditRecords.filter(credit => credit.status === "POSTED");
   for (const batch of projected) for (const parcel of batch.parcels) {
-    if (parcel.status === "RETURNED" && !returnCreditRecords.some(credit => credit.parcelId === parcel.id)) returnCredits.push({ id: `historical-return:${parcel.id}`, parcelId: parcel.id, batchId: batch.id, amount: parcel.codAmount, kind: "PHYSICAL_RETURN", status: "POSTED" });
+    if (parcel.status === "RETURNED" && !returnCreditRecords.some(credit => credit.parcelId === parcel.id)) returnCredits.push({ id: `historical-return:${parcel.id}`, parcelId: parcel.id, batchId: batch.id, amount: parcel.codAmount, codAmount: parcel.codAmount, feeAmount: 0, kind: "PHYSICAL_RETURN", status: "POSTED" });
   }
   const paid = new Map<string, number>();
   for (const allocation of allocations) paid.set(allocation.batchId, (paid.get(allocation.batchId) ?? 0) + allocation.amount);
@@ -246,7 +254,10 @@ export async function accountRows(db: Db, input: { shopId?: string; hubId: strin
   }
   return obligations.map((row) => {
     const credits = returnCredits.filter((credit) => credit.batchId === row.batchId);
-    const returnedCod = credits.filter((credit) => credit.kind !== "BATCH_OVER_ADVANCE").reduce((sum, credit) => sum + credit.amount, 0);
+    const physicalReturnCredit = credits.filter((credit) => credit.kind === "PHYSICAL_RETURN").reduce((sum, credit) => sum + credit.amount, 0);
+    const paidToOsCredit = credits.filter((credit) => credit.kind === "PAID_TO_OS").reduce((sum, credit) => sum + credit.amount, 0);
+    const paidToOsCod = credits.filter((credit) => credit.kind === "PAID_TO_OS").reduce((sum, credit) => sum + credit.codAmount, 0);
+    const paidToOsFee = credits.filter((credit) => credit.kind === "PAID_TO_OS").reduce((sum, credit) => sum + credit.feeAmount, 0);
     const postedCredit = credits.reduce((sum, credit) => sum + credit.amount, 0);
     const consumedCredit = credits.reduce((sum, credit) => sum + (consumedByCredit.get(credit.id) ?? 0), 0);
     const advancePaid = advances.get(row.batchId) ?? 0;
@@ -254,9 +265,9 @@ export async function accountRows(db: Db, input: { shopId?: string; hubId: strin
     const adjustedOriginalCod = row.originalCod + row.openingAdjustment;
     const historicalSettledAmount = row.batch.historicalOsSettlement?.amount ?? 0;
     const advanceCreditApplied = advanceCreditByBatch.get(row.batchId) ?? 0;
-    const raw = adjustedOriginalCod - advancePaid - returnedCod - paidAmount - historicalSettledAmount - advanceCreditApplied;
+    const raw = adjustedOriginalCod - advancePaid - physicalReturnCredit - paidToOsCredit - paidAmount - historicalSettledAmount - advanceCreditApplied;
     const creditAvailable = Math.min(Math.max(0, postedCredit - consumedCredit), Math.max(0, -raw - consumedCredit));
-    return { batchId: row.batchId, label: row.batch.label, pickupDate: row.batch.pickupDate, shop: { id: row.batch.shop.id, name: row.batch.shop.name }, hubId: row.hubId, originalCod: row.originalCod, openingAdjustment: row.openingAdjustment, adjustedOriginalCod, advancePaid, advanceCreditApplied, paymentPaid: paidAmount, historicalSettledAmount, historicallySettled: Boolean(row.batch.historicalOsSettlement), returnedCod, creditAvailable, outstanding: Math.max(0, raw), migrated: row.migrated };
+    return { batchId: row.batchId, label: row.batch.label, pickupDate: row.batch.pickupDate, shop: { id: row.batch.shop.id, name: row.batch.shop.name }, hubId: row.hubId, originalCod: row.originalCod, openingAdjustment: row.openingAdjustment, adjustedOriginalCod, advancePaid, advanceCreditApplied, paymentPaid: paidAmount, historicalSettledAmount, historicallySettled: Boolean(row.batch.historicalOsSettlement), returnedCod: physicalReturnCredit, paidToOsCredit, paidToOsCod, paidToOsFee, creditAvailable, outstanding: Math.max(0, raw), migrated: row.migrated };
   });
 }
 
@@ -266,7 +277,9 @@ export async function listOsAccounts(input: { shopId?: string; hubId?: string },
   const keys = new Map(batches.map((row) => [`${row.shop.id}:${row.hubId}`, { shop: row.shop, hubId: row.hubId }]));
   const shops = [...keys.values()].map(({ shop, hubId: rowHubId }) => {
     const rows = batches.filter((row) => row.shop.id === shop.id && row.hubId === rowHubId);
-    return { shop, hubId: rowHubId, originalCod: rows.reduce((s, r) => s + r.originalCod, 0), advancesPaid: rows.reduce((s, r) => s + r.advancePaid, 0), paymentsPaid: rows.reduce((s, r) => s + r.paymentPaid, 0), returnedCod: rows.reduce((s, r) => s + r.returnedCod, 0), outstanding: rows.reduce((s, r) => s + r.outstanding, 0), creditAvailable: rows.reduce((s, r) => s + r.creditAvailable, 0), batches: rows };
+    const outstanding = rows.reduce((s, r) => s + r.outstanding, 0);
+    const creditAvailable = rows.reduce((s, r) => s + r.creditAvailable, 0);
+    return { shop, hubId: rowHubId, originalCod: rows.reduce((s, r) => s + r.originalCod, 0), advancesPaid: rows.reduce((s, r) => s + r.advancePaid, 0), paymentsPaid: rows.reduce((s, r) => s + r.paymentPaid, 0), returnedCod: rows.reduce((s, r) => s + r.returnedCod, 0), paidToOsCredit: rows.reduce((s, r) => s + r.paidToOsCredit, 0), paidToOsCod: rows.reduce((s, r) => s + r.paidToOsCod, 0), paidToOsFee: rows.reduce((s, r) => s + r.paidToOsFee, 0), outstanding, creditAvailable, accountBalance: outstanding - creditAvailable, batches: rows };
   });
   return { shops };
 }

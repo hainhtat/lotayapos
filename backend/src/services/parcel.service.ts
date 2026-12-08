@@ -5,6 +5,7 @@ import { env } from "../config/env.js";
 import { businessDateUtcBoundary, nextCalendarDate } from "../utils/business-date.js";
 import { resolveCommissionRateBps } from "../utils/commission.js";
 import { caseInsensitiveTextCondition } from "../utils/string-filters.js";
+import { normalizeMyanmarPhone } from "../utils/phone.js";
 import { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { acquireBatchMutationLock } from "./operations.service.js";
@@ -238,6 +239,7 @@ export type ParcelListFilters = {
   trackingNumber?: string;
   orderId?: string;
   customerName?: string;
+  search?: string;
   shopId?: string;
   status?: string;
   reasonCode?: string;
@@ -247,6 +249,95 @@ export type ParcelListFilters = {
 
 const parcelReadRoles = ["SUPERADMIN", "OPERATIONS_MANAGER", "FINANCE", "DISPATCHER", "RIDER", "AUDITOR"];
 const parcelStatusRoles = ["SUPERADMIN", "OPERATIONS_MANAGER", "DISPATCHER", "RIDER"];
+
+const searchTextFields = ["trackingNumber", "orderId", "customerName", "township", "address"] as const;
+const burmeseDigitMap: Record<string, string> = { "၀": "0", "၁": "1", "၂": "2", "၃": "3", "၄": "4", "၅": "5", "၆": "6", "၇": "7", "၈": "8", "၉": "9" };
+const asciiDigits = (value: string) => value.replace(/[၀-၉]/g, (digit) => burmeseDigitMap[digit] ?? digit);
+const normalizedSearchText = (value: string) => value.trim().replace(/\s+/g, " ").toLocaleLowerCase();
+
+function parcelSearchPhoneVariants(value: string) {
+  const ascii = asciiDigits(value.trim());
+  if (!/^[+\d\s().-]+$/.test(ascii)) return { variants: [] as string[], pairs: [] as string[] };
+  const digits = ascii.replace(/\D/g, "");
+  if (digits.length < 4) return { variants: [] as string[], pairs: [] as string[] };
+  const localDigits = digits.startsWith("95") ? `0${digits.slice(2)}` : digits;
+  const canonical = normalizeMyanmarPhone(ascii.replace(/[().]/g, ""))
+    ?? normalizeMyanmarPhone(localDigits);
+  const variants = [ascii, digits, localDigits, canonical ?? "", canonical?.replace(/^\+95/, "0") ?? ""];
+  // Matching pairs also handles existing phone values stored with different
+  // spacing, for example 09123456789 vs 09 123 456 789.
+  const pairs = localDigits.match(/.{1,2}/g) ?? [];
+  return { variants: [...new Set(variants.map((item) => item.trim()).filter(Boolean))], pairs };
+}
+
+function searchTextCondition(field: (typeof searchTextFields)[number], value: string): Prisma.ParcelWhereInput {
+  const tokens = [...new Set(value.trim().replace(/\s+/g, " ").split(" ").filter(Boolean))];
+  const conditions = tokens.map((token) => caseInsensitiveTextCondition(field, token));
+  return conditions.length === 1 ? conditions[0]! : { AND: conditions };
+}
+
+export function buildUnifiedParcelSearchWhere(value: string): Prisma.ParcelWhereInput | null {
+  const search = value.trim().replace(/\s+/g, " ");
+  if (!search) return null;
+  const conditions: Prisma.ParcelWhereInput[] = searchTextFields.map((field) => searchTextCondition(field, search));
+  const phone = parcelSearchPhoneVariants(search);
+  if (phone) {
+    conditions.push(...phone.variants.map((variant) => ({ customerPhone: { contains: variant } })));
+    if (phone.pairs.length > 1) conditions.push({ AND: phone.pairs.map((part) => ({ customerPhone: { contains: part } })) });
+  }
+  return { OR: conditions };
+}
+
+type ParcelSearchRankField = (typeof searchTextFields)[number] | "customerPhone";
+type ParcelSearchRank = { field: ParcelSearchRankField; condition: Prisma.ParcelWhereInput };
+
+const nullableSearchRankFields = new Set<ParcelSearchRankField>(["orderId", "township", "customerPhone"]);
+
+function excludeSearchRank(rank: ParcelSearchRank): Prisma.ParcelWhereInput {
+  const notMatch = { NOT: rank.condition } as Prisma.ParcelWhereInput;
+  return nullableSearchRankFields.has(rank.field)
+    ? { OR: [{ [rank.field]: null }, notMatch] } as Prisma.ParcelWhereInput
+    : notMatch;
+}
+
+function buildSearchRankConditions(query: string): ParcelSearchRank[] {
+  const normalized = query.trim().replace(/\s+/g, " ");
+  const phone = parcelSearchPhoneVariants(normalized);
+  const phoneConditions: Prisma.ParcelWhereInput[] = phone.variants.map((variant) => ({ customerPhone: { contains: variant } }));
+  if (phone && phone.pairs.length > 1) phoneConditions.push({ AND: phone.pairs.map((part) => ({ customerPhone: { contains: part } })) });
+  const textFields = ["trackingNumber", "orderId", "customerName", "township", "address"] as const;
+  const contains = (field: (typeof textFields)[number], value: string) => caseInsensitiveTextCondition(field, value);
+  const exactPhone = phone?.variants.map(canonicalPhone).find(Boolean);
+  const exactText = (field: "trackingNumber" | "orderId" | "customerName", value: string): Prisma.ParcelWhereInput => {
+    const variants = [...new Set([value, value.toLowerCase(), value.toUpperCase(), value.charAt(0).toUpperCase() + value.slice(1).toLowerCase()])];
+    return { OR: variants.map((variant) => ({ [field]: { equals: variant } })) };
+  };
+  return [
+    { field: "trackingNumber", condition: exactText("trackingNumber", normalized) },
+    { field: "orderId", condition: exactText("orderId", normalized) },
+    ...(exactPhone ? [{ field: "customerPhone" as const, condition: { OR: [
+      { customerPhone: { equals: exactPhone } },
+      { customerPhone: { equals: exactPhone.replace(/^\+95/, "0") } },
+    ] } }] : []),
+    { field: "customerName", condition: exactText("customerName", normalized) },
+    { field: "trackingNumber", condition: contains("trackingNumber", normalized) },
+    { field: "orderId", condition: contains("orderId", normalized) },
+    ...phoneConditions.map((condition) => ({ field: "customerPhone" as const, condition })),
+    { field: "customerName", condition: contains("customerName", normalized) },
+    { field: "township", condition: contains("township", normalized) },
+    { field: "address", condition: contains("address", normalized) },
+    // Keep the ranked query union equivalent to buildUnifiedParcelSearchWhere.
+    // Multiword searches may match every token in a field without containing
+    // the complete phrase; these matches must still be paged and counted.
+    ...searchTextFields.map((field) => ({ field, condition: searchTextCondition(field, normalized) })),
+  ];
+}
+
+function canonicalPhone(value: string | null | undefined) {
+  if (!value) return "";
+  const ascii = asciiDigits(value.trim());
+  return normalizeMyanmarPhone(ascii) ?? normalizeMyanmarPhone(ascii.replace(/[().]/g, "")) ?? "";
+}
 
 export function buildParcelScope(scope: Pick<ActorScope, "role" | "hubId" | "riderId">, assignedToMe = false): Prisma.ParcelWhereInput | undefined {
   if (assignedToMe && scope.role !== "RIDER") throw new ApiError(403, "FORBIDDEN", "Only riders may request assigned parcels");
@@ -332,6 +423,7 @@ export function buildParcelListWhere(scope: ActorScope, assignedToMe = false, fi
   if (filters.trackingNumber) conditions.push(caseInsensitiveTextCondition("trackingNumber", filters.trackingNumber));
   if (filters.orderId) conditions.push(caseInsensitiveTextCondition("orderId", filters.orderId));
   if (filters.customerName) conditions.push(caseInsensitiveTextCondition("customerName", filters.customerName));
+  if (filters.search?.trim()) conditions.push(buildUnifiedParcelSearchWhere(filters.search)!);
   if (filters.shopId) conditions.push({ batch: { shopId: filters.shopId } });
   if (filters.status) conditions.push({ status: filters.status });
   if (filters.reasonCode) conditions.push({ reasonCode: filters.reasonCode });
@@ -347,7 +439,7 @@ export async function listParcels(actor: Actor, assignedToMe = false, filters: P
   const pageSize = filters.pageSize ?? 50;
   const direction = filters.sortDirection ?? "asc";
   const include = { batch: { include: { shop: true } }, townshipRelation: { include: { district: { include: { regionState: true } } } }, zoneRelation: true, rider: { include: { user: { select: { id: true, email: true, name: true, role: true, locale: true } } } }, linkGroup: { select: { id: true, address: true, baseDeliveryFee: true, totalDeliveryFee: true, _count: { select: { parcels: true } } } } } satisfies Prisma.ParcelInclude;
-  if (filters.sortBy === "orderId") {
+  if (filters.sortBy === "orderId" && !filters.search?.trim()) {
     // Order IDs can contain digits and text. Prisma's text sort puts "162" before "2".
     // Sort the filtered IDs before slicing so pagination follows the visible order.
     const keys = await prisma.parcel.findMany({ where, select: { id: true, orderId: true } });
@@ -379,6 +471,33 @@ export async function listParcels(actor: Actor, assignedToMe = false, filters: P
   const orderBy: Prisma.ParcelOrderByWithRelationInput[] = filters.sortBy
     ? [sortOrders[filters.sortBy], ...(filters.sortBy === "trackingNumber" ? [{ trackingNumber: direction } satisfies Prisma.ParcelOrderByWithRelationInput] : []), { id: "asc" }]
     : [{ updatedAt: "desc" }, { id: "asc" }];
+  if (filters.search?.trim()) {
+    const rankConditions = buildSearchRankConditions(filters.search);
+    const exclusiveConditions = rankConditions.map((rank, index) => ({
+      AND: [where, rank.condition, ...rankConditions.slice(0, index).map(excludeSearchRank)],
+    }) as Prisma.ParcelWhereInput);
+    const counts = await Promise.all(exclusiveConditions.map((condition) => prisma.parcel.count({ where: condition })));
+    const total = await prisma.parcel.count({ where });
+    let offset = (page - 1) * pageSize;
+    let remaining = pageSize;
+    const pageIds: string[] = [];
+    // Query relevance tiers separately so pagination remains server-side and
+    // broad searches never materialize every matching parcel in application memory.
+    for (let index = 0; index < rankConditions.length && remaining > 0; index += 1) {
+      const preceding = counts.slice(0, index).reduce((sum, count) => sum + count, 0);
+      const duplicateCount = counts[index] ?? 0;
+      const skipped = Math.max(0, offset - preceding);
+      if (skipped >= duplicateCount) continue;
+      const take = Math.min(remaining, duplicateCount - skipped);
+      const rows = await prisma.parcel.findMany({ where: exclusiveConditions[index], select: { id: true }, orderBy, skip: skipped, take });
+      pageIds.push(...rows.map((row) => row.id));
+      remaining -= rows.length;
+    }
+    const uniquePageIds = [...new Set(pageIds)].slice(0, pageSize);
+    const pageItems = uniquePageIds.length ? await prisma.parcel.findMany({ where: { id: { in: uniquePageIds } }, include }) : [];
+    const byId = new Map(pageItems.map((item) => [item.id, item]));
+    return { items: uniquePageIds.map((id) => byId.get(id)!).filter(Boolean), total, page, pageSize };
+  }
   const [items, total] = await Promise.all([
     prisma.parcel.findMany({ where, orderBy, include, skip: (page - 1) * pageSize, take: pageSize }),
     prisma.parcel.count({ where }),
@@ -818,13 +937,13 @@ async function updateStatusInTransaction(
   actor: Actor,
   scope: ActorScope,
 ) {
-  const { parcelId: id, status: toStatus, note, actualCodCollected, collectionWallet } = input;
+  const { parcelId: id, status: toStatus, note, actualCodCollected } = input;
   let { reasonCode } = input;
   const parcel = await tx.parcel.findUnique({
     where: { id },
     include: {
       rider: { select: { userId: true, payModel: true, commissionRateBps: true } },
-      batch: { select: { hubId: true, shopId: true, shop: { select: { includeDeliveryFeeInOsCredit: true } } } },
+      batch: { select: { hubId: true, shopId: true, automaticAccounting: true, shop: { select: { includeDeliveryFeeInOsCredit: true } } } },
     },
   });
   if (!parcel) throw new ApiError(404, "PARCEL_NOT_FOUND", "Parcel not found");
@@ -862,7 +981,9 @@ async function updateStatusInTransaction(
       ? (() => { throw new ApiError(400, "ACTUAL_COD_REQUIRED", "Actual COD collected is required for a partial return"); })()
       : calculatePartialReturnAmounts({ codAmount: parcel.codAmount, advanceAmount: parcel.advanceAmount, actualCodCollected })
     : null;
-  if (partialReturn && !collectionWallet) throw new ApiError(400, "COLLECTION_WALLET_REQUIRED", "Collection wallet is required for a partial return");
+  if (partialReturn && partialReturn.actualCodCollected > 0 && !parcel.riderId) {
+    throw new ApiError(409, "RIDER_REQUIRED", "A rider must be assigned to record COD collected for a Partial parcel");
+  }
   const returnDueAt = toStatus === "PENDING_RETURN" || input.returnToOs ? businessDateUtcBoundary(nextCalendarDate(nextCalendarDate(nextCalendarDate(nextCalendarDate(hubToday())))), env.hubTimezone) : undefined;
   const businessDate = new Date();
   businessDate.setUTCHours(0, 0, 0, 0);
@@ -958,7 +1079,7 @@ async function updateStatusInTransaction(
     if (result.count !== 1) throw new ApiError(409, "STATUS_CONFLICT", "Parcel status changed; refresh and retry");
     if (partialReturn) {
       await tx.parcel.update({ where: { id }, data: { actualCodCollected: partialReturn.actualCodCollected, partialReturnShortfall: partialReturn.shortfall } });
-      const collectionLines = buildPartialReturnCollectionLines(partialReturn.actualCodCollected, collectionWallet!);
+      const collectionLines = buildPartialReturnCollectionLines(partialReturn.actualCodCollected);
       if (collectionLines.length > 0) {
         await assertCashbookOpen(tx, businessDate, parcelHubId);
         const collectionSourceId = await nextVersionedJournalSourceId(tx, "PARTIAL_RETURN_COLLECTION", id);
@@ -973,9 +1094,23 @@ async function updateStatusInTransaction(
               lines: { create: collectionLines },
             },
           });
+          await tx.riderReceivableRecognition.create({ data: {
+            sourceType: "PARTIAL_RETURN_COLLECTION",
+            sourceId: collectionSourceId,
+            riderId: parcel.riderId!,
+            hubId: parcelHubId,
+            businessDate,
+            codAmount: partialReturn.actualCodCollected,
+            deliveryFee: 0,
+            commissionAmount: 0,
+            receivableAmount: partialReturn.actualCodCollected,
+          } });
         }
       }
-      if (partialReturn.settlementOffset > 0) {
+      // This bounded offset belongs only to the pre-cutover legacy settlement
+      // flow. Automatic batches use batch advance + confirmed physical return
+      // credits, so staging the same shortfall would duplicate those components.
+      if (!parcel.batch.automaticAccounting && partialReturn.settlementOffset > 0) {
         await assertCashbookOpen(tx, businessDate, parcelHubId);
         const adjustmentSourceId = await nextVersionedJournalSourceId(tx, "OS_PARTIAL_RETURN_ADJUSTMENT", id);
         if (adjustmentSourceId) {

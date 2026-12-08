@@ -21,6 +21,8 @@ export async function listOsSettlementDrafts(
   const batches = await prisma.batch.findMany({
     where: {
       ...(input.shopId ? { shopId: input.shopId } : {}),
+      automaticAccounting: false,
+      osObligation: null,
       settlementLinks: { none: { settlement: { status: "POSTED" } } },
       ...(user.role === "SUPERADMIN"
         ? {}
@@ -82,7 +84,6 @@ export async function listOsSettlementDrafts(
       collectedCod: components.collectedCod,
       advancePaid: batch.advancePaid,
       returnedAdvance: components.returnedAdvance,
-      priorSettledReturns: batch.settlementLinks.length > 0 ? 0 : priorSettledReturns,
     });
     return {
       id: batch.id,
@@ -183,19 +184,13 @@ export function calculateOsSettlementNet(input: { grossCollectedCod: number; adv
   return input.grossCollectedCod - input.advanceDeduction - input.returnDeduction - input.deliveryFeeDeduction + input.adjustmentAmount;
 }
 
-/**
- * OS settlement requires collected COD to strictly exceed advances plus returns
- * (including return deductions already settled on prior posted statements for the shop).
- * When advancePaid + returnedAdvance + priorSettledReturns >= collectedCod, settlement is blocked.
- */
+/** Legacy settlement eligibility is local to the selected batch set. */
 export function isOsSettlementCodCovered(input: {
   collectedCod: number;
   advancePaid: number;
   returnedAdvance: number;
-  priorSettledReturns?: number;
 }) {
-  const recovered =
-    input.advancePaid + input.returnedAdvance + (input.priorSettledReturns ?? 0);
+  const recovered = input.advancePaid + input.returnedAdvance;
   return input.collectedCod > recovered;
 }
 
@@ -203,9 +198,10 @@ export async function previewOsSettlement(input: { shopId: string; hubId?: strin
   const hubId = await resolveFinanceHub(actor, input.hubId);
   const batchIds = [...new Set(input.batchIds)];
   if (!batchIds.length) throw new ApiError(400, "BATCH_REQUIRED", "Select at least one batch");
-  const batches = await prisma.batch.findMany({ where: { id: { in: batchIds } }, include: { shop: true, parcels: { select: { id: true, status: true, codAmount: true, actualCodCollected: true, deliveryFee: true, paidToOsFeeIncluded: true, advanceAmount: true } }, settlementLinks: { where: { settlement: { status: "POSTED" } }, select: { id: true } } } });
+  const batches = await prisma.batch.findMany({ where: { id: { in: batchIds } }, include: { shop: true, osObligation: { select: { id: true } }, parcels: { select: { id: true, status: true, codAmount: true, actualCodCollected: true, deliveryFee: true, paidToOsFeeIncluded: true, advanceAmount: true } }, settlementLinks: { where: { settlement: { status: "POSTED" } }, select: { id: true } } } });
   if (batches.length !== batchIds.length) throw new ApiError(404, "BATCH_NOT_FOUND", "One or more batches were not found");
   if (batches.some((batch) => batch.shopId !== input.shopId || batch.hubId !== hubId)) throw new ApiError(403, "SETTLEMENT_SCOPE_MISMATCH", "All batches must belong to the selected shop and hub");
+  if (batches.some((batch) => batch.automaticAccounting || batch.osObligation)) throw new ApiError(409, "OS_ACCOUNT_CUTOVER", "Finalize automatic batches and settle them from the OS account workspace");
   if (batches.some((batch) => batch.settlementLinks.length > 0)) throw new ApiError(409, "BATCH_ALREADY_SETTLED", "One or more batches are already in a posted settlement");
   const incomplete = batches.find((batch) => batch.parcels.some((parcel) => !["DELIVERED", "PARTIAL", "RETURNED", "CANCELLED"].includes(parcel.status)));
   if (incomplete) throw new ApiError(409, "BATCH_NOT_COMPLETE", `Batch ${incomplete.label} still has unresolved parcels`);
@@ -248,13 +244,12 @@ export async function previewOsSettlement(input: { shopId: string; hubId?: strin
       collectedCod: totals.grossCollectedCod,
       advancePaid: totals.advancePaid,
       returnedAdvance: totals.returnedAdvance,
-      priorSettledReturns: priorReturns,
     })
   ) {
     throw new ApiError(
       409,
       "OS_SETTLEMENT_UNDER_COLLECTED",
-      "Collected COD must exceed advance paid plus returned advances (including previously settled returns) before settlement",
+      "Collected COD must exceed the selected batches' advances and returned advances before settlement",
     );
   }
   return {
@@ -334,26 +329,17 @@ export async function postOsSettlement(input: OsSettlementInput, actor: FinanceA
       },
       { collectedCod: 0, advancePaid: 0, returnedAdvance: 0, advanceDeduction: 0, deliveryFees: 0 },
     );
-    const priorInTx = await tx.osSettlement.aggregate({
-      where: {
-        shopId: input.shopId,
-        status: "POSTED",
-        batches: { none: { batchId: { in: batchIds } } },
-      },
-      _sum: { returnDeduction: true },
-    });
     if (
       !isOsSettlementCodCovered({
         collectedCod: liveTotals.collectedCod,
         advancePaid: liveTotals.advancePaid,
         returnedAdvance: liveTotals.returnedAdvance,
-        priorSettledReturns: priorInTx._sum.returnDeduction ?? 0,
       })
     ) {
       throw new ApiError(
         409,
         "OS_SETTLEMENT_UNDER_COLLECTED",
-        "Collected COD must exceed advance paid plus returned advances (including previously settled returns) before settlement",
+        "Collected COD must exceed the selected batches' advances and returned advances before settlement",
       );
     }
     const liveMaximums = {

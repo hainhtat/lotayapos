@@ -62,6 +62,29 @@ async function replayReceiveOsReturn(
 const OS_PENDING_RETURN_STATUSES = ["FAILED", "REJECTED", "PENDING_RETURN", "PARTIAL"] as const;
 
 /**
+ * COD value credited to the OS only after Finance confirms the physical return.
+ * A stored actual collection also identifies a Partial parcel after its status
+ * has moved to RETURNED. Older/non-Partial cancellations retain full-COD credit.
+ */
+export function physicalReturnCreditAmount(parcel: {
+  status: string;
+  codAmount: number;
+  actualCodCollected: number | null;
+}) {
+  if (!(OS_PENDING_RETURN_STATUSES as readonly string[]).includes(parcel.status) && parcel.status !== "RETURNED") {
+    throw new ApiError(409, "INVALID_RETURN_STATUS", "Only a cancelled or Partial parcel confirmed as physically returned can receive OS return credit");
+  }
+  const isPartial = parcel.status === "PARTIAL"
+    || (parcel.status === "RETURNED" && parcel.actualCodCollected !== null);
+  if (!isPartial) return parcel.codAmount;
+  const collected = parcel.actualCodCollected;
+  if (!Number.isInteger(collected) || collected === null || collected < 0 || collected > parcel.codAmount) {
+    throw new ApiError(400, "INVALID_PARTIAL_COLLECTION", "Partial return requires actual COD collected between zero and original COD");
+  }
+  return parcel.codAmount - collected;
+}
+
+/**
  * Finance OS pending-return queue: parcels awaiting return-to-OS recovery.
  * Recoverable amounts exclude unreversed OS_ADVANCE_RECEIVABLE credits (partial offsets, prior deductions, etc.).
  */
@@ -178,16 +201,17 @@ export async function receiveOsReturn(
 
     await assertCashbookOpen(tx, date, hubId);
 
-    const ensureFullCodReturnCredit = async () => {
+    const ensurePhysicalReturnCredit = async () => {
+      const creditAmount = physicalReturnCreditAmount(parcel);
       const existingCredit = await tx.osReturnCredit.findUnique({ where: { parcelId: parcel.id } });
       if (existingCredit) return existingCredit;
       const creditId = randomUUID();
-      const journal = parcel.codAmount > 0 ? await tx.journalEntry.create({ data: {
+      const journal = creditAmount > 0 ? await tx.journalEntry.create({ data: {
         sourceType: "OS_FULL_COD_RETURN_CREDIT", sourceId: parcel.id, hubId, businessDate: date,
-        description: `Full COD return credit for ${parcel.trackingNumber}`,
-        lines: { create: [{ account: "OS_COD_PAYABLE", debit: parcel.codAmount, credit: 0 }, { account: "OS_BATCH_COD_CLEARING", debit: 0, credit: parcel.codAmount }] },
+        description: `Physical return credit for ${parcel.trackingNumber}`,
+        lines: { create: [{ account: "OS_COD_PAYABLE", debit: creditAmount, credit: 0 }, { account: "OS_BATCH_COD_CLEARING", debit: 0, credit: creditAmount }] },
       } }) : null;
-      return tx.osReturnCredit.create({ data: { id: creditId, parcelId: parcel.id, batchId: parcel.batchId, shopId: parcel.batch.shopId, hubId, amount: parcel.codAmount, codAmount: parcel.codAmount, feeAmount: 0, kind: "PHYSICAL_RETURN", businessDate: date, idempotencyKey: `return:${idempotencyKey}`, postedBy: actor.id, journalEntryId: journal?.id } });
+      return tx.osReturnCredit.create({ data: { id: creditId, parcelId: parcel.id, batchId: parcel.batchId, shopId: parcel.batch.shopId, hubId, amount: creditAmount, codAmount: creditAmount, feeAmount: 0, kind: "PHYSICAL_RETURN", businessDate: date, idempotencyKey: `return:${idempotencyKey}`, postedBy: actor.id, journalEntryId: journal?.id } });
     };
 
     const simplifiedObligation = await tx.osBatchObligation.findUnique({ where: { batchId: parcel.batchId }, select: { id: true } });
@@ -197,7 +221,7 @@ export async function receiveOsReturn(
         const updated = await tx.parcel.updateMany({ where: { id: parcel.id, status: parcel.status }, data: { status: "RETURNED" } });
         if (updated.count !== 1) throw new ApiError(409, "STATUS_CONFLICT", "Parcel status changed; refresh and retry");
       }
-      const credit = await ensureFullCodReturnCredit();
+      const credit = await ensurePhysicalReturnCredit();
       if (parcel.status !== "RETURNED") await tx.statusHistory.create({ data: { parcelId: parcel.id, fromStatus: parcel.status as never, toStatus: "RETURNED", actorId: actor.id, reasonCode: "FINANCE_OS_RETURN_RECEIVE", note: receiveOsReturnHistoryNote({ idempotencyKey, businessDate: input.businessDate, recoverableAmount: parcel.codAmount }) } });
       return { parcel: { id: parcel.id, status: "RETURNED", trackingNumber: parcel.trackingNumber, advanceAmount: parcel.advanceAmount }, recoverableAmount: parcel.codAmount, journalEntry: credit.journalEntryId ? await tx.journalEntry.findUnique({ where: { id: credit.journalEntryId }, include: { lines: true } }) : null, alreadyReceived: parcel.status === "RETURNED" };
     }
@@ -205,7 +229,7 @@ export async function receiveOsReturn(
     const activeDeduction = await getActiveReturnDeduction(tx, parcel.id);
 
     if (parcel.status === "RETURNED") {
-      await ensureFullCodReturnCredit();
+      await ensurePhysicalReturnCredit();
       const recoverable = await recoverableAdvance(tx, parcel);
       if (activeDeduction) {
         const credited = activeDeduction.lines
@@ -280,7 +304,7 @@ export async function receiveOsReturn(
       data: { status: "RETURNED" },
     });
     if (updated.count !== 1) throw new ApiError(409, "STATUS_CONFLICT", "Parcel status changed; refresh and retry");
-    await ensureFullCodReturnCredit();
+    await ensurePhysicalReturnCredit();
 
     await tx.statusHistory.create({
       data: {

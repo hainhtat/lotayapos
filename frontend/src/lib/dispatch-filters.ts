@@ -1,5 +1,6 @@
 export type DispatchFilters = {
   queue: string;
+  q: string;
   shopId: string;
   batchId: string;
   riderId: string;
@@ -17,7 +18,7 @@ export type DispatchFilters = {
 };
 
 export const emptyDispatchFilters: DispatchFilters = {
-  queue: "", shopId: "", batchId: "", riderId: "", assignmentStatus: "", township: "",
+  queue: "", q: "", shopId: "", batchId: "", riderId: "", assignmentStatus: "", township: "",
   trackingNumber: "", orderId: "", customerName: "", status: "", showCompleted: "", from: "", to: "",
   sortBy: "", sortDirection: "",
 };

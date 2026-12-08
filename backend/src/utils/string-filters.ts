@@ -19,7 +19,7 @@ export function caseInsensitiveContainsFilter(value: string): Prisma.StringFilte
 }
 
 export function caseInsensitiveTextCondition(
-  field: "township" | "customerName" | "trackingNumber" | "orderId",
+  field: "township" | "customerName" | "trackingNumber" | "orderId" | "address",
   value: string,
 ): Prisma.ParcelWhereInput {
   const trimmed = value.trim();

@@ -53,19 +53,19 @@ describe("ReportsPage", () => {
       if (path.startsWith("/reports/monthly-operations?")) return Promise.resolve({ data: { totals: { statusTransitions: 4, uniqueParcels: 3 }, transitionCounts: { DELIVERED: 3, FAILED: 1 }, currentStatusCounts: { DELIVERED: 2, FAILED: 1 } } });
       if (path.startsWith("/reports/returns?")) return Promise.resolve({ data: { totals: { events: 1, uniqueParcels: 1, pendingReturnEvents: 1, returnedEvents: 0, advanceAmount: 5000 }, events: [{ id: "event-1", occurredAt: "2026-09-04T01:00:00Z", fromStatus: "FAILED", toStatus: "PENDING_RETURN", reasonCode: "CUSTOMER_REJECTED", overdue: true, parcel: { trackingNumber: "TRK-RETURN", orderId: "OS-1", status: "PENDING_RETURN", advanceAmount: 5000, batch: { label: "September" } } }] } });
       if (path.startsWith("/reports/rider-performance?")) return Promise.resolve({ data: { totals: { riders: 1, completedWays: 5, delivered: 4, commissionAmount: 2000 }, riders: [{ riderId: "rider-1", riderName: "Aung Aung", completedWays: 5, delivered: 4, partial: 0, failed: 1, rejected: 0, superseded: 0, commissionAmount: 2000 }] } });
-      if (path.startsWith("/reports/os-statements?")) return Promise.resolve({ data: { source: "OS_ACCOUNT", totals: { records: 1, settlements: 1, reversedOrReplaced: 0, originalCod: 30000, advancesPaid: 10000, paymentsPaid: 5000, returnedCod: 2000, outstanding: 13000, creditAvailable: 0, walletPaid: 5000, creditApplied: 0 }, accountBatches: [{ batchId: "batch-1", label: "Finalized September", pickupDate: "2026-09-04", originalCod: 30000, advancePaid: 10000, paymentPaid: 5000, returnedCod: 2000, creditAvailable: 0, outstanding: 13000 }], settlements: [] } });
+      if (path.startsWith("/reports/os-statements?")) return Promise.resolve({ data: { source: "OS_ACCOUNT", totals: { records: 1, settlements: 1, reversedOrReplaced: 0, originalCod: 30000, advancesPaid: 10000, paymentsPaid: 5000, returnedCod: 2000, paidToOsCredit: 6000, paidToOsCod: 5000, paidToOsFee: 1000, outstanding: 13000, creditAvailable: 0, accountBalance: 13000, walletPaid: 5000, creditApplied: 0 }, accountBatches: [{ batchId: "batch-1", label: "Finalized September", pickupDate: "2026-09-04", originalCod: 30000, advancePaid: 10000, paymentPaid: 5000, returnedCod: 2000, paidToOsCredit: 6000, paidToOsCod: 5000, paidToOsFee: 1000, creditAvailable: 0, outstanding: 13000 }], settlements: [] } });
       if (path === "/operations/parcels/manifest/preview") {
         const body = init?.body ? JSON.parse(init.body) as { statuses?: string[]; dateFrom?: string } : {};
         return Promise.resolve({
           data: {
             riderCount: 1,
             parcelCount: 1,
-            summary: { parcelCount: 1, delivered: 1, partial: 0, failed: 0, rejected: 0, pendingReturn: 0, toDeliver: 0, totalCod: 25000, totalFees: 1500 },
+            summary: { parcelCount: 1, delivered: 1, partial: 0, failed: 0, rejected: 0, pendingReturn: 0, toDeliver: 0, totalCod: 25000, totalFees: 1500, riderCod: 0, riderFees: 0, paidToOs: 26500, commission: 2000, riderPayable: -2000 },
             sections: [
               {
                 riderId: "rider-1",
                 riderName: "Aung Aung",
-                parcels: [{ id: "parcel-1", trackingNumber: "LTY-001", orderId: "OS-1", status: "DELIVERED", customerName: "Ma Ma", township: "Yangon", codAmount: 25000, deliveryFee: 1500, address: "No. 1" }],
+                parcels: [{ id: "parcel-1", trackingNumber: "LTY-001", orderId: "OS-1", status: "DELIVERED", customerName: "Ma Ma", township: "Yangon", codAmount: 25000, deliveryFee: 1500, collectionMode: "PAID_BY_OS", paidToOsFeeIncluded: true, commissionAmount: 2000, address: "No. 1" }],
               },
             ],
             requested: body,
@@ -164,6 +164,8 @@ describe("ReportsPage", () => {
     expect(await screen.findByText("Finalized September")).toBeInTheDocument();
     expect(screen.getAllByText("30,000 MMK").length).toBeGreaterThan(0);
     expect(screen.getAllByText("13,000 MMK").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Paid-to-OS credit").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("6,000 MMK").length).toBeGreaterThan(0);
     expect(screen.queryByText("Gross collected COD")).not.toBeInTheDocument();
   });
 
@@ -211,8 +213,8 @@ describe("ReportsPage", () => {
       const body = JSON.parse(String(calls.at(-1)?.[1]?.body ?? "{}")) as { statuses?: string[] };
       expect(body.statuses).toEqual(["ASSIGNED", "OUT_FOR_DELIVERY", "PICKED_UP", "DELIVERED"]);
     });
-    expect(await screen.findByText("26,500")).toBeInTheDocument();
-    expect(screen.getByText(/Rider fee: 1,500 MMK · Total: 26,500 MMK/)).toBeInTheDocument();
+    expect((await screen.findAllByText("-2,000")).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText(/Paid to OS: -26,500 MMK · Commission: -2,000 MMK · Rider payable: -2,000 MMK/)).toBeInTheDocument();
   });
 
   it("retries daily delivery status after a preview failure", async () => {

@@ -9,11 +9,12 @@ import { buildRiderReceivableRecognitionLines } from "../src/services/parcel.ser
 import { ApiError } from "../src/utils/api-error.js";
 import { acquireBatchMutationLock, batchMutationLockMode, buildManifestFilenameSuffix, buildPickupAdvanceJournalLines, bulkAssignParcels, calculateReturnExtension, hubCalendarDaysAfter, isAssignmentEligible, manifestStatusesLabel, pickupAdvancePostingDisposition, sanitizeManifestFilenamePart, summarizeManifestParcels, yangonBusinessDate } from "../src/services/operations.service.js";
 import { businessDateFor, countUnsettledOsAccountBatches } from "../src/services/master-data.service.js";
-import { assertParcelAccess, buildParcelListWhere, buildParcelScope, buildRiderCommissionLines, calculateCommissionAmount, canOverrideStatus, isAllowedTransition, LINKED_MONEY_POSTED_SOURCE_TYPES, MONEY_POSTED_SOURCE_TYPES, overrideLeavesMoneyBearingStatus, requiresOverrideNote, requirePendingReturnReason, resolveCommissionRateBps, validateConfiguredReason } from "../src/services/parcel.service.js";
+import { assertParcelAccess, buildParcelListWhere, buildParcelScope, buildRiderCommissionLines, buildUnifiedParcelSearchWhere, calculateCommissionAmount, canOverrideStatus, isAllowedTransition, LINKED_MONEY_POSTED_SOURCE_TYPES, MONEY_POSTED_SOURCE_TYPES, overrideLeavesMoneyBearingStatus, requiresOverrideNote, requirePendingReturnReason, resolveCommissionRateBps, validateConfiguredReason } from "../src/services/parcel.service.js";
 import { normalizeReasonCode, normalizeRiderPayFields } from "../src/services/master-data.service.js";
 import { assertBalancedLines, buildDeliveryCollectionLines, buildPartialReturnAdjustmentLines, buildPartialReturnCollectionLines, buildReturnDeductionLines, calculatePartialReturnAmounts } from "../src/services/ledger.service.js";
 import { recoverableAdvanceAmount, buildOsSettlementReturnDeductionLines, allocateProRata, baseParcelIdFromSourceId } from "../src/services/os-advance.js";
 import { fitManifestText, generateDispatchManifestPdf } from "../src/utils/manifest-pdf.js";
+import { riderManifestMoney } from "../src/utils/manifest-presentation.js";
 import { isDateChangeReason } from "../src/domain/exception-reasons.js";
 import { PDFDocument } from "pdf-lib";
 import { env } from "../src/config/env.js";
@@ -46,6 +47,41 @@ function extractPdfStrings(pdf: Buffer) {
 }
 
 describe("rider settlement formula", () => {
+  test("separates paid-to-OS collections and subtracts commission from the rider payable", () => {
+    expect(riderManifestMoney([
+      { codAmount: 40_500, deliveryFee: 4_000, collectionMode: "PAID_BY_OS", paidToOsFeeIncluded: true, commissionAmount: 2_000 },
+      { codAmount: 25_000, deliveryFee: 4_500, commissionAmount: 2_250 },
+    ])).toEqual({
+      riderCod: 25_000,
+      riderFees: 4_500,
+      paidToOs: 44_500,
+      commission: 4_250,
+      riderPayable: 25_250,
+    });
+  });
+
+  test("uses only actual COD collected for partial parcels in rider payable", () => {
+    expect(riderManifestMoney([
+      { status: "PARTIAL", codAmount: 100_000, actualCodCollected: 35_000, deliveryFee: 3_000, commissionAmount: 0 },
+      { status: "DELIVERED", codAmount: 20_000, deliveryFee: 2_000, commissionAmount: 800 },
+    ])).toMatchObject({ riderCod: 55_000, riderFees: 5_000, commission: 800, riderPayable: 59_200 });
+  });
+
+  test("does not charge a linked group fee while any member is partial", () => {
+    expect(riderManifestMoney([
+      { status: "PARTIAL", codAmount: 100_000, actualCodCollected: 35_000, deliveryFee: 3_000, linkGroup: { id: "incomplete", totalDeliveryFee: 5_000, parcelStatuses: ["PARTIAL", "DELIVERED"] } },
+      { status: "DELIVERED", codAmount: 20_000, deliveryFee: 2_000, linkGroup: { id: "incomplete", totalDeliveryFee: 5_000, parcelStatuses: ["PARTIAL", "DELIVERED"] } },
+    ])).toMatchObject({ riderCod: 55_000, riderFees: 0, commission: 0, riderPayable: 55_000 });
+  });
+
+  test("counts a linked group fee once when calculating rider payable", () => {
+    const group = { id: "group-1", totalDeliveryFee: 5_500 };
+    expect(riderManifestMoney([
+      { codAmount: 40_000, deliveryFee: 4_000, linkGroup: group, commissionAmount: 2_000 },
+      { codAmount: 35_000, deliveryFee: 4_000, linkGroup: group, commissionAmount: 1_750 },
+    ])).toMatchObject({ riderCod: 75_000, riderFees: 5_500, commission: 3_750, riderPayable: 76_750 });
+  });
+
   test("requires a trimmed three-character Pending Return reason at the service boundary", () => {
     expect(() => requirePendingReturnReason("PENDING_RETURN", "  ")).toThrow(expect.objectContaining({ code: "RETURN_REASON_REQUIRED", status: 400 }));
     expect(() => requirePendingReturnReason("PENDING_RETURN", " ok ")).toThrow(expect.objectContaining({ code: "RETURN_REASON_REQUIRED", status: 400 }));
@@ -201,15 +237,14 @@ describe("OS settlement formula", () => {
 
   test("blocks OS settlement when advances and returns are not covered by collected COD", () => {
     expect(isOsSettlementCodCovered({ collectedCod: 512000, advancePaid: 2000000, returnedAdvance: 0 })).toBe(false);
-    expect(isOsSettlementCodCovered({ collectedCod: 512000, advancePaid: 2000000, returnedAdvance: 0, priorSettledReturns: 1000 })).toBe(false);
     expect(isOsSettlementCodCovered({ collectedCod: 100000, advancePaid: 40000, returnedAdvance: 10000 })).toBe(true);
     expect(isOsSettlementCodCovered({ collectedCod: 50000, advancePaid: 50000, returnedAdvance: 0 })).toBe(false);
   });
 
   test("requires collected COD to strictly exceed advances, returns, and prior settled returns", () => {
-    expect(isOsSettlementCodCovered({ collectedCod: 100000, advancePaid: 40000, returnedAdvance: 10000, priorSettledReturns: 0 })).toBe(true);
-    expect(isOsSettlementCodCovered({ collectedCod: 100000, advancePaid: 40000, returnedAdvance: 10000, priorSettledReturns: 50000 })).toBe(false);
-    expect(isOsSettlementCodCovered({ collectedCod: 100001, advancePaid: 40000, returnedAdvance: 10000, priorSettledReturns: 50000 })).toBe(true);
+    expect(isOsSettlementCodCovered({ collectedCod: 100000, advancePaid: 40000, returnedAdvance: 10000 })).toBe(true);
+    // A return already settled on another batch does not gate this batch.
+    expect(isOsSettlementCodCovered({ collectedCod: 100001, advancePaid: 40000, returnedAdvance: 10000 })).toBe(true);
   });
 
   test("excludes already-credited advance from returnedAdvance settlement contribution", () => {
@@ -373,6 +408,7 @@ describe("parcel transitions", () => {
       "RIDER_COMMISSION",
       "RIDER_RECEIVABLE_RECOGNITION",
       "OS_PAID_TO_OS_FEE_RECEIVABLE",
+      "OS_PAID_TO_OS_COMMISSION_OFFSET",
       "PARTIAL_RETURN_COLLECTION",
       "OS_PARTIAL_RETURN_ADJUSTMENT",
       "DELIVERY_COLLECTION",
@@ -594,13 +630,13 @@ describe("partial return COD adjustments", () => {
   });
 
   test("posts actual partial COD collection to the selected wallet", () => {
-    const lines = buildPartialReturnCollectionLines(60000, "KBZ_PAY");
+    const lines = buildPartialReturnCollectionLines(60000);
     expect(lines).toEqual([
-      { account: "WALLET_KBZ_PAY", debit: 60000, credit: 0 },
+      { account: "RIDER_RECEIVABLE", debit: 60000, credit: 0 },
       { account: "CUSTOMER_COD_RECEIVABLE", debit: 0, credit: 60000 },
     ]);
     expect(assertBalancedLines(lines)).toEqual({ debit: 60000, credit: 60000 });
-    expect(buildPartialReturnCollectionLines(0, "CASH")).toEqual([]);
+    expect(buildPartialReturnCollectionLines(0)).toEqual([]);
   });
 });
 
@@ -629,6 +665,11 @@ describe("bulk dispatch and manifest rules", () => {
       totalCod: 30000,
       totalFees: 5000,
       totalAmount: 35000,
+      riderCod: 23000,
+      riderFees: 5000,
+      paidToOs: 0,
+      commission: 0,
+      riderPayable: 28000,
     });
   });
   test("only unassigned created or picked-up parcels are dispatchable", () => {
@@ -700,6 +741,30 @@ describe("bulk dispatch and manifest rules", () => {
     ] });
   });
 
+  test("unified search spans parcel identity, contact, location, and address fields", () => {
+    const where = buildUnifiedParcelSearchWhere("  Mg   Mg ");
+    expect(JSON.stringify(where)).toContain('"trackingNumber"');
+    expect(JSON.stringify(where)).toContain('"orderId"');
+    expect(JSON.stringify(where)).toContain('"customerName"');
+    expect(JSON.stringify(where)).toContain('"township"');
+    expect(JSON.stringify(where)).toContain('"address"');
+    expect(JSON.stringify(where)).toContain('"contains":"Mg"');
+    const phone = buildUnifiedParcelSearchWhere("၀၉ ၁၂၃၄၅၆၇၈၉");
+    expect(phone).toEqual(expect.objectContaining({ OR: expect.arrayContaining([
+      { customerPhone: { contains: "09123456789" } },
+      { customerPhone: { contains: "09123456789" } },
+    ]) }));
+    expect(buildParcelListWhere({ id: "manager", role: "OPERATIONS_MANAGER", hubId: "hub-a", riderId: null }, false, {
+      search: "116", shopId: "shop-a", status: "OUT_FOR_DELIVERY", batchId: "batch-a",
+    })).toEqual(expect.objectContaining({ AND: expect.arrayContaining([
+      { batch: { hubId: "hub-a" } },
+      expect.objectContaining({ OR: expect.arrayContaining([expect.objectContaining({ trackingNumber: expect.anything() })]) }),
+      { batch: { shopId: "shop-a" } },
+      { status: "OUT_FOR_DELIVERY" },
+      { batchId: "batch-a" },
+    ]) }));
+  });
+
   test("generates a PDF manifest containing the assigned rider and parcel identifiers", async () => {
     const pdf = await generateDispatchManifestPdf({
       riderName: "Aung Aung",
@@ -728,6 +793,32 @@ describe("bulk dispatch and manifest rules", () => {
     expect(text).toContain("5,500 ks");
     expect(text).toContain("9,500 ks");
     expect(summarizeManifestParcels(parcels)).toMatchObject({ totalCod: 80000, totalFees: 9500, totalAmount: 89500 });
+  });
+
+  test("rider manifests label paid-to-OS money and show a linked group's rider payable once", async () => {
+    const group = { id: "linked-paid", totalDeliveryFee: 5_500 };
+    const base = { customerName: "Customer", customerPhone: "0912345678", address: "Address", zone: null, township: "Kamayut", status: "DELIVERED" };
+    const pdf = await generateDispatchManifestPdf({ sections: [{ riderName: "Rider", parcels: [
+      { ...base, trackingNumber: "LTY-OS", orderId: "1", codAmount: 0, deliveryFee: 4_000, collectionMode: "PAID_BY_OS", paidToOsFeeIncluded: true, commissionAmount: 2_000 },
+      { ...base, trackingNumber: "LTY-LINK-1", orderId: "2", codAmount: 40_000, deliveryFee: 4_000, linkGroup: group, linkGroupTotal: 75_750, commissionAmount: 2_000 },
+      { ...base, trackingNumber: "LTY-LINK-2", orderId: "3", codAmount: 35_000, deliveryFee: 4_000, linkGroup: group, linkGroupTotal: 75_750, commissionAmount: 1_750 },
+    ] }] });
+    const text = extractPdfStrings(pdf).join(" ");
+    expect(text).toContain("Paid to OS");
+    expect(text).toContain("commission -2,000");
+    expect(text).toContain("75,750");
+  });
+
+  test("PDF rider manifest uses actual partial COD for the payable", async () => {
+    const pdf = await generateDispatchManifestPdf({ sections: [{ riderName: "Rider", parcels: [{
+      trackingNumber: "LTY-PARTIAL", orderId: "PART-1", customerName: "Customer", customerPhone: null,
+      address: "Address", codAmount: 100_000, actualCodCollected: 35_000, deliveryFee: 3_000,
+      zone: null, township: "Yangon", status: "PARTIAL",
+    }] }] });
+    const text = extractPdfStrings(pdf).join(" ");
+    expect(text).toContain("35,000");
+    expect(text).toContain("38,000");
+    expect(text).not.toContain("103,000");
   });
 
   test("uses landscape, wrapped return handover rows that retain customer, address, and reason text", async () => {

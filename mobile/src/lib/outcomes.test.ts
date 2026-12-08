@@ -20,31 +20,30 @@ describe("delivery outcome reasons",()=>{
   });
 
   it("builds a trimmed exception payload",()=>{
-    expect(buildOutcomePayload({outcome:"FAILED",reason:"  NO_ANSWER  ",actualCod:"",originalCod:10000,collectionWallet:""})).toEqual({payload:{status:"FAILED",reasonCode:"NO_ANSWER"}});
+    expect(buildOutcomePayload({outcome:"FAILED",reason:"  NO_ANSWER  ",actualCod:"",originalCod:10000})).toEqual({payload:{status:"FAILED",reasonCode:"NO_ANSWER"}});
   });
 
   it("enforces and submits a required reason note",()=>{
-    const base={outcome:"FAILED" as const,reason:"OTHER",actualCod:"",originalCod:10000,collectionWallet:"" as const,noteRequired:true};
+    const base={outcome:"FAILED" as const,reason:"OTHER",actualCod:"",originalCod:10000,noteRequired:true};
     expect(buildOutcomePayload({...base,note:" "})).toEqual({error:"noteRequired"});
     expect(buildOutcomePayload({...base,note:"  Gate was locked  "})).toEqual({payload:{status:"FAILED",reasonCode:"OTHER",note:"Gate was locked"}});
   });
 
-  it("requires a wallet and valid collected COD for a partial return",()=>{
+  it("requires valid collected COD for a partial return without asking where the rider holds it",()=>{
     const base={outcome:"PARTIAL" as const,reason:"CUSTOMER_PARTIAL",originalCod:10000};
-    expect(buildOutcomePayload({...base,actualCod:"",collectionWallet:""})).toEqual({error:"actualCodRequired"});
-    expect(buildOutcomePayload({...base,actualCod:"10001",collectionWallet:"CASH"})).toEqual({error:"actualCodInvalid"});
-    expect(buildOutcomePayload({...base,actualCod:"4500",collectionWallet:""})).toEqual({error:"collectionWalletRequired"});
-    expect(buildOutcomePayload({...base,actualCod:"4500",collectionWallet:"KBZ_PAY"})).toEqual({payload:{status:"PARTIAL",reasonCode:"CUSTOMER_PARTIAL",actualCodCollected:4500,collectionWallet:"KBZ_PAY"}});
+    expect(buildOutcomePayload({...base,actualCod:""})).toEqual({error:"actualCodRequired"});
+    expect(buildOutcomePayload({...base,actualCod:"10001"})).toEqual({error:"actualCodInvalid"});
+    expect(buildOutcomePayload({...base,actualCod:"4500"})).toEqual({payload:{status:"PARTIAL",reasonCode:"CUSTOMER_PARTIAL",actualCodCollected:4500}});
   });
 
   it("accepts zero Actual COD when original COD allows it",()=>{
-    expect(buildOutcomePayload({outcome:"PARTIAL",reason:"CUSTOMER_PARTIAL",actualCod:"0",originalCod:10000,collectionWallet:"CASH"})).toEqual({
-      payload:{status:"PARTIAL",reasonCode:"CUSTOMER_PARTIAL",actualCodCollected:0,collectionWallet:"CASH"},
+    expect(buildOutcomePayload({outcome:"PARTIAL",reason:"CUSTOMER_PARTIAL",actualCod:"0",originalCod:10000})).toEqual({
+      payload:{status:"PARTIAL",reasonCode:"CUSTOMER_PARTIAL",actualCodCollected:0},
     });
   });
 
   it("rejects Failed/Rejected without a reason and omits reason for Delivered",()=>{
-    expect(buildOutcomePayload({outcome:"REJECTED",reason:"",actualCod:"",originalCod:10000,collectionWallet:""})).toEqual({error:"reason"});
-    expect(buildOutcomePayload({outcome:"DELIVERED",reason:"",actualCod:"",originalCod:10000,collectionWallet:""})).toEqual({payload:{status:"DELIVERED"}});
+    expect(buildOutcomePayload({outcome:"REJECTED",reason:"",actualCod:"",originalCod:10000})).toEqual({error:"reason"});
+    expect(buildOutcomePayload({outcome:"DELIVERED",reason:"",actualCod:"",originalCod:10000})).toEqual({payload:{status:"DELIVERED"}});
   });
 });

@@ -10,7 +10,7 @@ import { resolveCommissionRateBps } from "../utils/commission.js";
 import { buildDeliveryCollectionLines } from "./ledger.service.js";
 import { businessDateUtcBoundary, nextCalendarDate } from "../utils/business-date.js";
 import { threeDaysInHandSnapshot } from "../utils/parcel-age.js";
-import { groupManifestParcels, manifestFeeTotal, type LinkedManifestParcel } from "../utils/manifest-presentation.js";
+import { groupManifestParcels, manifestFeeTotal, riderManifestMoney, type LinkedManifestParcel } from "../utils/manifest-presentation.js";
 import { isDateChangeReason } from "../domain/exception-reasons.js";
 
 export type FundingWallet = "CASH" | "KBZ_PAY" | "WAVE_PAY";
@@ -485,11 +485,11 @@ export async function postPickupAdvances(batchId: string, input: { fundingWallet
   if (user.role !== "SUPERADMIN" && !user.hubId) throw new ApiError(403, "FORBIDDEN", "A hub scope is required for this action");
   const batch = await prisma.batch.findFirst({
     where: { id: batchId, ...(user.role === "SUPERADMIN" ? {} : { hubId: user.hubId }) },
-    select: { id: true, pickupDate: true, hubId: true, label:true, advancePaid:true, finalizedAt:true },
+    select: { id: true, pickupDate: true, hubId: true, label:true, advancePaid:true, automaticAccounting:true, finalizedAt:true },
   });
   if (!batch) throw new ApiError(404, "BATCH_NOT_FOUND", "Batch not found");
   if (!batch.hubId) throw new ApiError(409, "BATCH_HUB_REQUIRED", "Batch must belong to a hub before advances can be posted");
-  if (!batch.finalizedAt) throw new ApiError(409, "BATCH_NOT_FINALIZED", "Finalize the batch before posting its advance");
+  if (!batch.finalizedAt && !batch.automaticAccounting) throw new ApiError(409, "BATCH_NOT_FINALIZED", "Finalize the batch before posting its advance");
   const batchHubId = batch.hubId;
   if (batch.advancePaid <= 0) throw new ApiError(409, "NO_BATCH_ADVANCE", "Batch advance paid must be greater than zero before posting");
 
@@ -499,6 +499,9 @@ export async function postPickupAdvances(batchId: string, input: { fundingWallet
         await acquireBatchMutationLock(tx, batch.id);
         if (await tx.osHistoricalSettlement.findUnique({ where: { batchId: batch.id } })) throw new ApiError(409, "HISTORICAL_BATCH", "Historically settled batches cannot record new advance payments");
         await assertCashbookOpen(tx, batch.pickupDate, batchHubId);
+        const postedAdvance = (await postedAdvanceByBatch(tx, [batch.id])).get(batch.id) ?? 0;
+        if (batch.automaticAccounting && postedAdvance === batch.advancePaid) return { batchId: batch.id, postedCount: 1, alreadyPosted: true };
+        if (batch.automaticAccounting && postedAdvance !== 0) throw new ApiError(409, "BATCH_ADVANCE_RECONCILIATION_REQUIRED", "Active pickup advance journals do not match the saved batch advance");
         const sourceId = await nextVersionedJournalSourceId(tx, "BATCH_PICKUP_ADVANCE", batch.id);
         if (!sourceId) return { batchId: batch.id, postedCount: 1, alreadyPosted: true };
         await tx.journalEntry.create({
@@ -766,10 +769,11 @@ export type ManifestQuery = {
   statuses?: string[];
 };
 
-export function summarizeManifestParcels(parcels: Array<{ status: string; codAmount: number } & LinkedManifestParcel>) {
+export function summarizeManifestParcels(parcels: Array<{ status: string; codAmount: number; actualCodCollected?: number | null; collectionMode?: string; paidToOsFeeIncluded?: boolean; commissionAmount?: number } & LinkedManifestParcel>) {
   const count = (status: string) => parcels.filter((parcel) => parcel.status === status).length;
   const totalCod = parcels.reduce((sum, parcel) => sum + parcel.codAmount, 0);
   const totalFees = manifestFeeTotal(parcels);
+  const riderMoney = riderManifestMoney(parcels);
   return {
     parcelCount: parcels.length,
     delivered: count("DELIVERED"),
@@ -781,6 +785,11 @@ export function summarizeManifestParcels(parcels: Array<{ status: string; codAmo
     totalCod,
     totalFees,
     totalAmount: totalCod + totalFees,
+    riderCod: riderMoney.riderCod,
+    riderFees: riderMoney.riderFees,
+    paidToOs: riderMoney.paidToOs,
+    commission: riderMoney.commission,
+    riderPayable: riderMoney.riderPayable,
   };
 }
 
@@ -861,14 +870,18 @@ export async function buildManifestForRiders(input: ManifestQuery, actor: BatchA
       status: true,
       reasonCode: true,
       plannedDeliveryDate: true,
-      linkGroup: { select: { id: true, totalDeliveryFee: true } },
+      linkGroup: { select: { id: true, totalDeliveryFee: true, parcels: { select: { status: true } } } },
       trackingNumber: true,
       orderId: true,
       customerName: true,
       customerPhone: true,
       address: true,
       codAmount: true,
+      actualCodCollected: true,
       deliveryFee: true,
+      collectionMode: true,
+      paidToOsFeeIncluded: true,
+      ways: { where: { outcome: "DELIVERED" }, orderBy: [{ completedAt: "desc" }, { startedAt: "desc" }], take: 1, select: { commissionAmount: true } },
       zone: true,
       township: true,
       batch: { select: { label: true, pickupDate: true, shop: { select: { name: true } } } },
@@ -890,11 +903,18 @@ export async function buildManifestForRiders(input: ManifestQuery, actor: BatchA
   const sections = uniqueRiderIds.map((riderId) => {
     const rider = ridersById.get(riderId)!;
     const riderParcels = parcels.filter((parcel) => parcel.riderId === riderId);
+    const financialParcels = riderParcels.map((parcel) => ({ ...parcel, linkGroup: parcel.linkGroup ? { ...parcel.linkGroup, parcelStatuses: parcel.linkGroup.parcels.map((member) => member.status) } : null, commissionAmount: parcel.ways[0]?.commissionAmount ?? 0 }));
+    const groups = new Map<string, typeof financialParcels>();
+    for (const parcel of financialParcels) {
+      if (!parcel.linkGroup) continue;
+      groups.set(parcel.linkGroup.id, [...(groups.get(parcel.linkGroup.id) ?? []), parcel]);
+    }
+    const groupTotals = new Map([...groups].map(([groupId, groupParcels]) => [groupId, riderManifestMoney(groupParcels).riderPayable]));
     return {
       riderId,
       riderName: rider.user.name,
       hubName: rider.hub?.name ?? undefined,
-      parcels: groupManifestParcels(riderParcels).map((parcel) => {
+      parcels: groupManifestParcels(financialParcels).map((parcel) => {
         const exceptionStatus = (EXCEPTION_NOTE_STATUSES as readonly string[]).includes(parcel.status);
         return {
           id: parcel.id,
@@ -905,7 +925,12 @@ export async function buildManifestForRiders(input: ManifestQuery, actor: BatchA
           customerPhone: parcel.customerPhone,
           address: parcel.address,
           codAmount: parcel.codAmount,
+          actualCodCollected: parcel.actualCodCollected,
           deliveryFee: parcel.deliveryFee,
+          collectionMode: parcel.collectionMode,
+          paidToOsFeeIncluded: parcel.paidToOsFeeIncluded,
+          commissionAmount: parcel.commissionAmount,
+          linkGroupTotal: parcel.linkGroup ? groupTotals.get(parcel.linkGroup.id) ?? null : null,
           linkGroup: parcel.linkGroup,
           dateChange: isDateChangeReason(parcel.reasonCode) && parcel.plannedDeliveryDate
             ? { nextDeliveryDate: parcel.plannedDeliveryDate.toISOString().slice(0, 10), reason: parcel.reasonCode! }
@@ -923,7 +948,7 @@ export async function buildManifestForRiders(input: ManifestQuery, actor: BatchA
 
   return {
     sections,
-    summary: summarizeManifestParcels(parcels),
+    summary: summarizeManifestParcels(parcels.map((parcel) => ({ ...parcel, commissionAmount: parcel.ways[0]?.commissionAmount ?? 0 }))),
     riderCount: uniqueRiderIds.length,
     parcelCount: parcels.length,
     filenameSuffix: buildManifestFilenameSuffix({

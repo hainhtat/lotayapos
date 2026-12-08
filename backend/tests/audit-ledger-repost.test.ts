@@ -280,54 +280,20 @@ describe("audit ledger re-post and MONEY_POSTED gates", () => {
     expect(collections.some((entry) => entry.sourceId?.includes(":"))).toBe(true);
   });
 
-  test("re-posts delivery collection after reversal without requiring duplicate live commission (AUD-03)", async () => {
-    const first = await postDeliveryCollection(
-      {
-        parcelId: collectionParcelId,
-        businessDate,
-        wallet: "CASH",
-        collectedCod: 10000,
-        collectedDeliveryFee: 2000,
-      },
-      { id: financeId, role: "FINANCE" },
-    );
-    expect(first.entry.sourceId).toBe(collectionParcelId);
-
-    const reversal = await request(app)
-      .post("/api/v1/finance/ledger/reversals")
-      .set("Authorization", `Bearer ${financeToken()}`)
-      .send({
-        sourceType: "DELIVERY_COLLECTION",
-        sourceId: collectionParcelId,
-        businessDate,
-        reason: "Correct collection",
-      });
-    expect(reversal.status).toBe(201);
-
-    const second = await postDeliveryCollection(
-      {
-        parcelId: collectionParcelId,
-        businessDate,
-        wallet: "CASH",
-        collectedCod: 10000,
-        collectedDeliveryFee: 2000,
-      },
-      { id: financeId, role: "FINANCE" },
-    );
-    expect(second.entry.sourceId?.startsWith(`${collectionParcelId}:`)).toBe(true);
-
+  test("routes rider cash handovers through the rider settlement receipt workflow", async () => {
     await expect(
       postDeliveryCollection(
-        {
-          parcelId: collectionParcelId,
-          businessDate,
-          wallet: "CASH",
-          collectedCod: 10000,
-          collectedDeliveryFee: 2000,
-        },
+        { parcelId: collectionParcelId, businessDate, wallet: "CASH", collectedCod: 10000, collectedDeliveryFee: 2000 },
         { id: financeId, role: "FINANCE" },
       ),
-    ).rejects.toMatchObject({ code: "COLLECTION_EXISTS", status: 409 } satisfies Partial<ApiError>);
+    ).rejects.toMatchObject({ code: "RIDER_SETTLEMENT_REQUIRED", status: 409 } satisfies Partial<ApiError>);
+    const response = await request(app)
+      .post("/api/v1/finance/ledger/delivery-collections")
+      .set("Authorization", `Bearer ${financeToken()}`)
+      .send({ parcelId: collectionParcelId, businessDate, wallet: "CASH", collectedCod: 10000, collectedDeliveryFee: 2000 });
+    expect(response.status).toBe(409);
+    expect(response.body.error.code).toBe("RIDER_SETTLEMENT_REQUIRED");
+    expect(await prisma.journalEntry.count({ where: { sourceType: "DELIVERY_COLLECTION", sourceId: collectionParcelId } })).toBe(0);
   });
 
   test("re-posts linked commission after reversal without double live journal", async () => {

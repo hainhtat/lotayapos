@@ -3,6 +3,7 @@ import { app } from "../src/app.js";
 import { prisma } from "../src/config/database.js";
 import { signAccessToken } from "../src/utils/jwt.js";
 import { assertBalancedLines, buildPartialReturnAdjustmentLines, buildReturnDeductionLines } from "../src/services/ledger.service.js";
+import { accountRows } from "../src/services/os-account.service.js";
 import {
   recoverableAdvance,
   sumUnreversedCreditsToOsAdvanceReceivable,
@@ -29,6 +30,8 @@ describe("Finance OS pending-return recovery", () => {
     incompleteBatch: `pr-batch-incomplete-${suffix}`,
     repostParcel: `pr-repost-${suffix}`,
     repostBatch: `pr-batch-repost-${suffix}`,
+    accountParcel: `pr-account-${suffix}`,
+    accountBatch: `pr-batch-account-${suffix}`,
   };
 
   beforeAll(async () => {
@@ -114,6 +117,16 @@ describe("Finance OS pending-return recovery", () => {
         label: `Repost batch ${suffix}`,
         pickupDate: new Date("2026-08-19T00:00:00.000Z"),
         advancePaid: 8000,
+      },
+    });
+    await prisma.batch.create({
+      data: {
+        id: ids.accountBatch,
+        shopId,
+        hubId,
+        label: `Account batch ${suffix}`,
+        pickupDate: new Date("2026-08-20T00:00:00.000Z"),
+        advancePaid: 0,
       },
     });
     await prisma.parcel.create({
@@ -206,6 +219,23 @@ describe("Finance OS pending-return recovery", () => {
         status: "FAILED",
       },
     });
+    await prisma.parcel.create({
+      data: {
+        id: ids.accountParcel,
+        batchId: ids.accountBatch,
+        trackingNumber: `PR-ACCOUNT-${suffix}`,
+        customerName: "Account Customer",
+        address: "Address 8",
+        codAmount: 70000,
+        advanceAmount: 0,
+        actualCodCollected: 60000,
+        partialReturnShortfall: 10000,
+        status: "PARTIAL",
+      },
+    });
+    await prisma.osBatchObligation.create({
+      data: { batchId: ids.accountBatch, shopId, hubId, originalCod: 70000 },
+    });
     const businessDate = new Date("2026-08-13T00:00:00.000Z");
     await prisma.journalEntry.create({
       data: {
@@ -248,6 +278,7 @@ describe("Finance OS pending-return recovery", () => {
       ids.idempotencyParcel,
       ids.incompleteParcel,
       ids.repostParcel,
+      ids.accountParcel,
     ];
     const batchIds = [
       ids.failedBatch,
@@ -257,7 +288,9 @@ describe("Finance OS pending-return recovery", () => {
       ids.idempotencyBatch,
       ids.incompleteBatch,
       ids.repostBatch,
+      ids.accountBatch,
     ];
+    await prisma.osReturnCredit.deleteMany({ where: { parcelId: { in: parcelIds } } });
     await prisma.osSettlementBatch.deleteMany({ where: { batchId: { in: batchIds } } });
     await prisma.osSettlement.deleteMany({ where: { hubId } });
     await prisma.statusHistory.deleteMany({ where: { parcelId: { in: parcelIds } } });
@@ -310,7 +343,7 @@ describe("Finance OS pending-return recovery", () => {
       .get(`/api/v1/finance/os-pending-returns?shopId=${shopId}`)
       .set("Authorization", auth());
     expect(response.status).toBe(200);
-    expect(response.body.data.summary.count).toBe(5);
+    expect(response.body.data.summary.count).toBe(6);
     const byId = Object.fromEntries(
       response.body.data.items.map((item: { id: string }) => [item.id, item]),
     );
@@ -321,6 +354,7 @@ describe("Finance OS pending-return recovery", () => {
     expect(byId[ids.fullOffsetParcel].recoverableAmount).toBe(0);
     expect(byId[ids.idempotencyParcel].recoverableAmount).toBe(8000);
     expect(byId[ids.repostParcel].recoverableAmount).toBe(8000);
+    expect(byId[ids.accountParcel].recoverableAmount).toBe(0);
     expect(byId[ids.deliveredParcel]).toBeUndefined();
     expect(response.body.data.summary.totalRecoverableAmount).toBe(28000);
   });
@@ -381,6 +415,29 @@ describe("Finance OS pending-return recovery", () => {
       .filter((line: { account: string }) => line.account === "OS_ADVANCE_RECEIVABLE")
       .reduce((sum: number, line: { credit: number }) => sum + line.credit, 0);
     expect(credited).toBe(4000);
+    const physicalCredit = await prisma.osReturnCredit.findUniqueOrThrow({ where: { parcelId: ids.partialParcel } });
+    expect(physicalCredit.amount).toBe(4000);
+    expect(physicalCredit.codAmount).toBe(4000);
+    const physicalJournal = await prisma.journalEntry.findUniqueOrThrow({ where: { id: physicalCredit.journalEntryId! }, include: { lines: true } });
+    expect(physicalJournal.lines).toEqual(expect.arrayContaining([
+      expect.objectContaining({ account: "OS_COD_PAYABLE", debit: 4000, credit: 0 }),
+      expect.objectContaining({ account: "OS_BATCH_COD_CLEARING", debit: 0, credit: 4000 }),
+    ]));
+  });
+
+  test("OS account batch credit and ledger journal use the same Partial return amount", async () => {
+    const response = await request(app)
+      .post("/api/v1/finance/os-returns/receive")
+      .set("Authorization", auth())
+      .send({ parcelId: ids.accountParcel, businessDate: "2026-08-20", idempotencyKey: `recv-account-${suffix}` });
+    expect(response.status).toBe(201);
+    const credit = await prisma.osReturnCredit.findUniqueOrThrow({ where: { parcelId: ids.accountParcel } });
+    const journal = await prisma.journalEntry.findUniqueOrThrow({ where: { id: credit.journalEntryId! }, include: { lines: true } });
+    const clearingCredit = journal.lines.find((line) => line.account === "OS_BATCH_COD_CLEARING")?.credit;
+    const account = (await accountRows(prisma, { shopId, hubId })).find((row) => row.batchId === ids.accountBatch);
+    expect(credit.amount).toBe(10000);
+    expect(clearingCredit).toBe(10000);
+    expect(account?.returnedCod).toBe(10000);
   });
 
   test("PARTIAL with full advance already offset returns without a new journal", async () => {
@@ -436,6 +493,8 @@ describe("Finance OS pending-return recovery", () => {
     expect(replay.status).toBe(200);
     expect(replay.body.data.alreadyReceived).toBe(true);
     expect(replay.body.data.replay).toBe(true);
+    expect(await prisma.osReturnCredit.count({ where: { parcelId: ids.idempotencyParcel } })).toBe(1);
+    expect(await prisma.journalEntry.count({ where: { sourceType: "OS_FULL_COD_RETURN_CREDIT", sourceId: ids.idempotencyParcel } })).toBe(1);
   });
 
   test("rejects receive for DELIVERED parcels", async () => {
@@ -451,6 +510,7 @@ describe("Finance OS pending-return recovery", () => {
     expect(response.body.error.code).toBe("INVALID_RETURN_STATUS");
     const parcel = await prisma.parcel.findUniqueOrThrow({ where: { id: ids.deliveredParcel } });
     expect(parcel.status).toBe("DELIVERED");
+    expect(await prisma.osReturnCredit.findUnique({ where: { parcelId: ids.deliveredParcel } })).toBeNull();
   });
 
   test("settlement returnedAdvance includes staged offsets after receive", async () => {
@@ -558,6 +618,10 @@ describe("Finance OS pending-return recovery", () => {
       .set("Authorization", auth())
       .send({ parcelId: ids.repostParcel, businessDate: "2026-08-13", amount: 8000 });
     expect(repost.status).toBe(201);
+    const physicalCredit = await prisma.osReturnCredit.findUniqueOrThrow({ where: { parcelId: ids.repostParcel } });
+    expect(physicalCredit.amount).toBe(10000);
+    const physicalJournal = await prisma.journalEntry.findUniqueOrThrow({ where: { id: physicalCredit.journalEntryId! }, include: { lines: true } });
+    expect(physicalJournal.lines.find((line) => line.account === "OS_BATCH_COD_CLEARING")?.credit).toBe(10000);
     expect(repost.body.data.sourceId).toMatch(new RegExp(`^${ids.repostParcel}:`));
     const credited = repost.body.data.lines
       .filter((line: { account: string }) => line.account === "OS_ADVANCE_RECEIVABLE")

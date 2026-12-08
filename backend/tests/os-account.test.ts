@@ -3,6 +3,7 @@ import { app } from "../src/app.js";
 import { prisma } from "../src/config/database.js";
 import { signAccessToken } from "../src/utils/jwt.js";
 import { attributableLegacyBatchPayment, buildCutoverAdjustmentLines, requiredOpeningAdjustment } from "../src/services/os-account.service.js";
+import { postOsSettlement, previewOsSettlement } from "../src/services/finance/os-settlements.js";
 
 describe("OS cutover reconciliation", () => {
   test("uses attributable legacy batch evidence and exposes settlement-level differences", () => {
@@ -27,6 +28,7 @@ describe("simplified OS account", () => {
   const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const hubId = `osa-hub-${suffix}`, shopId = `osa-shop-${suffix}`, userId = `osa-user-${suffix}`;
   const oldBatch = `osa-old-${suffix}`, newBatch = `osa-new-${suffix}`;
+  const legacyReturnBatch = `osa-return-${suffix}`, legacyTargetBatch = `osa-target-${suffix}`;
   const auth = () => signAccessToken({ sub: userId, email: `osa-${suffix}@test.local`, role: "FINANCE", tokenVersion: 0 });
 
   beforeAll(async () => {
@@ -36,16 +38,24 @@ describe("simplified OS account", () => {
     await prisma.batch.createMany({ data: [
       { id: oldBatch, shopId, hubId, label: "Day 1", pickupDate: new Date("2034-01-01"), advancePaid: 1_000_000 },
       { id: newBatch, shopId, hubId, label: "Day 2", pickupDate: new Date("2034-01-02"), advancePaid: 0 },
+      { id: legacyReturnBatch, shopId, hubId, label: "Legacy return", pickupDate: new Date("2034-01-03"), advancePaid: 0 },
+      { id: legacyTargetBatch, shopId, hubId, label: "Next legacy batch", pickupDate: new Date("2034-01-04"), advancePaid: 0 },
     ] });
     await prisma.osBatchObligation.createMany({ data: [
       { batchId: oldBatch, shopId, hubId, originalCod: 2_000_000 },
       { batchId: newBatch, shopId, hubId, originalCod: 2_000_000 },
     ] });
     await prisma.journalEntry.create({ data: { sourceType: "BATCH_PICKUP_ADVANCE", sourceId: oldBatch, hubId, businessDate: new Date("2034-01-01"), description: "Posted test advance", lines: { create: [{ account: "OS_COD_PAYABLE", debit: 1_000_000, credit: 0 }, { account: "WALLET_CASH", debit: 0, credit: 1_000_000 }] } } });
+    const priorJournal = await prisma.journalEntry.create({ data: { sourceType: "OS_SETTLEMENT", sourceId: `prior-return-${suffix}`, hubId, businessDate: new Date("2034-01-03"), description: "Prior batch return settlement", lines: { create: [{ account: "OS_COD_PAYABLE", debit: 100_000, credit: 0 }, { account: "OS_RETURN_DEDUCTION", debit: 0, credit: 100_000 }] } } });
+    await prisma.osSettlement.create({ data: { id: `prior-return-${suffix}`, shopId, hubId, businessDate: new Date("2034-01-03"), grossCollectedCod: 100_000, advanceDeduction: 0, returnDeduction: 100_000, deliveryFeeDeduction: 0, netAmount: 0, wallet: "CASH", idempotencyKey: `prior-return-${suffix}`, postedBy: userId, journalEntryId: priorJournal.id, batches: { create: { batchId: legacyReturnBatch, collectedCod: 100_000, advanceAmount: 0, returnedAdvance: 100_000, deliveryFees: 0 } } } });
+    await prisma.parcel.create({ data: { batchId: legacyTargetBatch, trackingNumber: `OSA-NEXT-${suffix}`, customerName: "Next batch", address: "Address", codAmount: 10_000, advanceAmount: 0, status: "DELIVERED" } });
   });
 
   afterAll(async () => {
     const payments = await prisma.osAccountPayment.findMany({ where: { shopId }, select: { id: true, journalEntryId: true } });
+    const settlements = await prisma.osSettlement.findMany({ where: { shopId }, select: { id: true } });
+    await prisma.osSettlementBatch.deleteMany({ where: { settlementId: { in: settlements.map(row => row.id) } } });
+    await prisma.osSettlement.deleteMany({ where: { id: { in: settlements.map(row => row.id) } } });
     const journalIds = (await prisma.journalEntry.findMany({ where: { hubId }, select: { id: true } })).map(entry => entry.id);
     await prisma.osCreditAllocation.deleteMany({ where: { paymentId: { in: payments.map(p => p.id) } } });
     await prisma.osPaymentAllocation.deleteMany({ where: { paymentId: { in: payments.map(p => p.id) } } });
@@ -55,7 +65,8 @@ describe("simplified OS account", () => {
     await prisma.journalEntry.deleteMany({ where: { id: { in: journalIds } } });
     await prisma.cashbookDay.deleteMany({ where: { hubId } });
     await prisma.osBatchObligation.deleteMany({ where: { batchId: { in: [oldBatch, newBatch] } } });
-    await prisma.batch.deleteMany({ where: { id: { in: [oldBatch, newBatch] } } });
+    await prisma.parcel.deleteMany({ where: { batchId: legacyTargetBatch } });
+    await prisma.batch.deleteMany({ where: { id: { in: [oldBatch, newBatch, legacyReturnBatch, legacyTargetBatch] } } });
     await prisma.user.delete({ where: { id: userId } }); await prisma.onlineShop.delete({ where: { id: shopId } }); await prisma.hub.delete({ where: { id: hubId } });
   });
 
@@ -70,6 +81,15 @@ describe("simplified OS account", () => {
     expect(paid.status).toBe(201);
     expect(paid.body.data.allocations).toEqual([expect.objectContaining({ batchId: oldBatch, amount: 1_000_000 })]);
     expect(paid.body.data.wallets).toEqual(expect.arrayContaining([expect.objectContaining({ wallet: "cash", amount: 600_000 }), expect.objectContaining({ wallet: "kbzPay", amount: 400_000 })]));
+  });
+
+  test("older batch return deductions do not block settlement of a newer eligible batch", async () => {
+    const preview = await previewOsSettlement({ shopId, hubId, batchIds: [legacyTargetBatch] }, { id: userId, role: "FINANCE" });
+    expect(preview.priorSettledReturns).toBe(100_000);
+    expect(preview.defaults).toMatchObject({ grossCollectedCod: 10_000, advanceDeduction: 0, returnDeduction: 0, netAmount: 10_000 });
+    const settlement = await postOsSettlement({ shopId, hubId, batchIds: [legacyTargetBatch], businessDate: "2034-01-05", wallet: "CASH", idempotencyKey: `new-batch-settlement-${suffix}` }, { id: userId, role: "FINANCE" });
+    expect(settlement.status).toBe("POSTED");
+    expect(settlement.batches).toEqual([expect.objectContaining({ batchId: legacyTargetBatch, collectedCod: 10_000 })]);
   });
 
   test("rejects wallet outflow above selected payable", async () => {

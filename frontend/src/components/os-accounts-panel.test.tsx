@@ -6,7 +6,7 @@ import "@/i18n";
 import {OsAccountsPanel} from "./os-accounts-panel";
 vi.mock("@/app/auth",()=>({useAuth:()=>({user:{id:"finance",role:"FINANCE"}})}));
 afterEach(()=>{vi.unstubAllGlobals();sessionStorage.clear();});
-const account={shop:{id:"shop",name:"Shop"},hubId:"hub",originalCod:100,advancesPaid:0,paymentsPaid:0,returnedCod:0,outstanding:100,creditAvailable:0,batches:[{batchId:"batch",label:"Batch",pickupDate:"2026-09-16",hubId:"hub",originalCod:100,advancePaid:0,paymentPaid:0,returnedCod:0,creditAvailable:0,outstanding:100}]};
+const account={shop:{id:"shop",name:"Shop"},hubId:"hub",originalCod:100,advancesPaid:0,paymentsPaid:0,returnedCod:0,paidToOsCredit:0,outstanding:100,creditAvailable:0,accountBalance:100,batches:[{batchId:"batch",label:"Batch",pickupDate:"2026-09-16",hubId:"hub",originalCod:100,advancePaid:0,paymentPaid:0,returnedCod:0,paidToOsCredit:0,creditAvailable:0,outstanding:100}]};
 it("retries an uncertain payment unchanged and unlocks a definitive rejection",async()=>{
  const bodies:string[]=[];
  let status=500;

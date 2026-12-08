@@ -1,10 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import "@/i18n";
 import { DispatchTable } from "./dispatch-table";
 
 describe("Dispatch table", () => {
+  afterEach(() => { Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 }); });
   it("labels the row-number column without an unresolved interpolation token", () => {
     render(<MemoryRouter><DispatchTable visible={[]} selected={[]} allSelected={false} canDispatchEdit={false} canVoid={false} sortBy="" sortDirection="asc" riders={[]} riderPending={false} statusPending={false} correctRiderPending={false} paidToOsPending={false} onToggleAll={vi.fn()} onToggleOne={vi.fn()} onRiderChange={vi.fn()} onStatusChange={vi.fn()} onHistory={vi.fn()} onCorrectRider={vi.fn()} onPaidToOs={vi.fn()} onEdit={vi.fn()} onVoid={vi.fn()} onSort={vi.fn()} /></MemoryRouter>);
     expect(screen.getByRole("columnheader", { name: "#" })).toBeInTheDocument();
@@ -44,6 +45,72 @@ describe("Dispatch table", () => {
     expect(tracking).toHaveAttribute("title", expect.stringContaining("106,000 MMK"));
     expect(tracking).toHaveAttribute("title", expect.stringContaining("2026-10-10"));
     expect(tracking).toHaveClass("text-amber-700");
-    expect(screen.queryByText(/Customer requested another delivery day/)).not.toBeInTheDocument();
+    expect(screen.getByText("Customer requested another delivery day")).toBeVisible();
+  });
+  it("uses a compact parcel list on phone-sized viewports", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+    const parcel = { id: "mobile-parcel", trackingNumber: "LTY-MOBILE-1", orderId: "OS-1", customerName: "Mobile Customer", customerPhone: "09123456789", status: "OUT_FOR_DELIVERY", codAmount: 24000, deliveryFee: 3000, batch: { label: "Today", shop: { name: "Shop" } }, rider: { id: "rider-1", user: { name: "Rider One" } } };
+    render(<MemoryRouter><DispatchTable visible={[parcel]} selected={[]} allSelected={false} canDispatchEdit={true} canVoid={false} sortBy="" sortDirection="asc" riders={[{id:"rider-1",user:{name:"Rider One"}}]} riderPending={false} statusPending={false} correctRiderPending={false} paidToOsPending={false} onToggleAll={vi.fn()} onToggleOne={vi.fn()} onRiderChange={vi.fn()} onStatusChange={vi.fn()} onHistory={vi.fn()} onCorrectRider={vi.fn()} onPaidToOs={vi.fn()} onEdit={vi.fn()} onVoid={vi.fn()} onSort={vi.fn()} /></MemoryRouter>);
+    expect(screen.getByRole("list", { name: "Dispatch parcels" })).toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.getByText("Mobile Customer")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "09123456789" })).toHaveAttribute("href", "tel:09123456789");
+    expect(screen.getByLabelText("Status LTY-MOBILE-1")).toBeInTheDocument();
+  });
+  it("presents the Lotaya tracking number before the external Order ID", () => {
+    const parcel = { id: "identity-1", trackingNumber: "LTY-UNIFIED-1", orderId: "116", customerName: "Customer", customerPhone: "09123456789", status: "CREATED", codAmount: 1000, deliveryFee: 100, batch: { label: "Today", shop: { name: "Shop" } }, linkGroup: null };
+    const onSort = vi.fn();
+    render(<MemoryRouter><DispatchTable visible={[parcel]} selected={[]} allSelected={false} canDispatchEdit={false} canVoid={false} sortBy="" sortDirection="asc" riders={[]} riderPending={false} statusPending={false} correctRiderPending={false} paidToOsPending={false} onToggleAll={vi.fn()} onToggleOne={vi.fn()} onRiderChange={vi.fn()} onStatusChange={vi.fn()} onHistory={vi.fn()} onCorrectRider={vi.fn()} onPaidToOs={vi.fn()} onEdit={vi.fn()} onVoid={vi.fn()} onSort={onSort} /></MemoryRouter>);
+    const headers = screen.getAllByRole("columnheader").map((header) => header.textContent);
+    expect(headers.indexOf("Tracking")).toBeLessThan(headers.indexOf("OS Order ID"));
+    const row = screen.getAllByRole("row")[1]!;
+    expect(row).toHaveTextContent("LTY-UNIFIED-1");
+    expect(row).toHaveTextContent("116");
+    expect(row).toHaveTextContent("09123456789");
+    fireEvent.click(screen.getByRole("button", { name: "OS Order ID" }));
+    expect(onSort).toHaveBeenCalledWith("orderId");
+  });
+
+  it("keeps long parcel values accessible and switches layout when the viewport is resized", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
+    const parcel = {
+      id: "long-values",
+      trackingNumber: "LTY-2026-000123456789",
+      orderId: "OS-ORDER-REFERENCE-WITH-A-LONG-UNIQUE-TAIL-987654321",
+      customerName: "Customer Name With A Long Family And Given Name",
+      customerPhone: "091234567890123",
+      township: "Township Name With A Long Descriptive Suffix",
+      status: "CREATED",
+      codAmount: 987654321,
+      deliveryFee: 123456,
+      batch: { label: "Today", shop: { name: "Online Shop Merchant Name With A Long Legal Suffix" } },
+      linkGroup: null,
+    };
+    render(<MemoryRouter><DispatchTable visible={[parcel]} selected={[]} allSelected={false} canDispatchEdit={false} canVoid={false} sortBy="" sortDirection="asc" riders={[]} riderPending={false} statusPending={false} correctRiderPending={false} paidToOsPending={false} onToggleAll={vi.fn()} onToggleOne={vi.fn()} onRiderChange={vi.fn()} onStatusChange={vi.fn()} onHistory={vi.fn()} onCorrectRider={vi.fn()} onPaidToOs={vi.fn()} onEdit={vi.fn()} onVoid={vi.fn()} onSort={vi.fn()} /></MemoryRouter>);
+
+    expect(screen.getByRole("table")).toBeInTheDocument();
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
+    fireEvent(window, new Event("resize"));
+    expect(screen.getByRole("table")).toBeInTheDocument();
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+    fireEvent(window, new Event("resize"));
+    expect(screen.getByRole("table")).toBeInTheDocument();
+    expect(screen.getByText(parcel.trackingNumber)).toHaveAttribute("title", parcel.trackingNumber);
+    expect(screen.getByText(parcel.orderId)).toHaveAttribute("title", parcel.orderId);
+    expect(screen.getByText(parcel.customerName)).toHaveAttribute("title", parcel.customerName);
+    expect(screen.getByRole("link", { name: parcel.customerPhone })).toHaveAttribute("title", parcel.customerPhone);
+    expect(screen.getByText(parcel.township)).toHaveAttribute("title", parcel.township);
+    expect(screen.getByText(parcel.batch.shop.name)).toHaveAttribute("title", parcel.batch.shop.name);
+    expect(screen.getByText("987,654,321").closest("td")).toHaveClass("text-right");
+    expect(screen.getByText("123,456").closest("td")).toHaveClass("text-right");
+
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
+    fireEvent(window, new Event("resize"));
+    expect(screen.getByRole("list", { name: "Dispatch parcels" })).toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
+    fireEvent(window, new Event("resize"));
+    expect(screen.getByRole("table")).toBeInTheDocument();
   });
 });

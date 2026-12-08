@@ -74,6 +74,8 @@
   "merchant": "ဆိုင်",
   "fee": "ပို့ခ",
   "riderFee": "Rider ရငွေ",
+  "paidToOs": "OS သို့ ပေးပြီး",
+  "riderPayable": "Rider ပေးရန်",
   "total": "စုစုပေါင်း",
   "statusesSelected": "အခြေအနေ {{count}} ခု ရွေးထားသည်",
   "payment": "ငွေပေးချေမှု",

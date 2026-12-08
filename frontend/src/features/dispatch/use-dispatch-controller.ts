@@ -10,7 +10,7 @@ const OPS_CORRECTION_NOTE = "Ops correction";
 export function useDispatchController({ workspace = "dispatch" }: { workspace?: "dispatch" | "returns" }) {
   const state = useDispatchState({ workspace });
   const commands = useDispatchCommands(state);
-  const { t, searchParams, setSearchParams, filters, setFilters, setPage, selected, setSelected, setManifestOpen, setManifestRiderIds, setManifestStatuses, setManifestDatePreset, setManifestDateFrom, setManifestDateTo, setPartial, setDeliveryChoice, setCorrectingRider, setCorrectRiderId, setCorrectReason, setReasonPrompt, setFailedDecision, setRejectAsCancelled, setActualCod, setCollectionWallet, setReasonCode, setReasonNote, setMessage, masters, visible, parcels, queryString } = state;
+  const { t, searchParams, setSearchParams, filters, setFilters, setPage, selected, setSelected, setManifestOpen, setManifestRiderIds, setManifestStatuses, setManifestDatePreset, setManifestDateFrom, setManifestDateTo, setPartial, setDeliveryChoice, setCorrectingRider, setCorrectRiderId, setCorrectReason, setReasonPrompt, setFailedDecision, setRejectAsCancelled, setActualCod, setReasonCode, setReasonNote, setMessage, masters, visible, parcels, queryString } = state;
   const { assign, reassignOne, updateStatus, savePaidToOs, selectedParcels } = commands;
   useEffect(() => {
     const decisionId = searchParams.get("decision");
@@ -84,7 +84,6 @@ export function useDispatchController({ workspace = "dispatch" }: { workspace?: 
       setReasonCode("");
       setReasonNote("");
       setActualCod("");
-      setCollectionWallet("");
       return;
     }
     if (nextStatus === "DELIVERED") {

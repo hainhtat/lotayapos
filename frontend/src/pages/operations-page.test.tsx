@@ -33,6 +33,16 @@ function mockParcelList(data: unknown[], pagination?: { page: number; pageSize: 
   });
 }
 
+function parcelListResponse(data: unknown[], page = 1, total = data.length, totalPages = 1) {
+  return { json: async () => ({ data, pagination: { page, pageSize: 100, total, totalPages } }) };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => { resolve = resolvePromise; });
+  return { promise, resolve };
+}
+
 function renderPage(initialEntry = "/operations/dispatch") {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -75,8 +85,62 @@ describe("OperationsPage", () => {
           : [],
     }));
     renderPage();
+    fireEvent.click(screen.getByText("More filters"));
     expect(await screen.findByRole("option", { name: "October · Shop" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "Dispatch queue" })).toBeInTheDocument();
+  });
+
+  it("preserves active filters while switching queues and clears all filters without leaving the queue", async () => {
+    mockParcelList([]);
+    apiMock.mockResolvedValue({ data: [] });
+    renderPage("/operations/dispatch?shopId=shop-1&status=FAILED");
+    await waitFor(() => expect(apiRawMock).toHaveBeenCalledWith(expect.stringContaining("shopId=shop-1")));
+    fireEvent.click(screen.getByRole("button", { name: /With riders/ }));
+    await waitFor(() => expect(apiRawMock).toHaveBeenCalledWith(expect.stringContaining("queue=with-riders")));
+    const withRidersPath = apiRawMock.mock.calls.filter(([path]) => path.startsWith("/parcels?")).at(-1)?.[0] as string;
+    expect(new URLSearchParams(withRidersPath.split("?")[1]).get("shopId")).toBe("shop-1");
+    expect(new URLSearchParams(withRidersPath.split("?")[1]).get("status")).toBe("FAILED");
+    expect(new URLSearchParams(withRidersPath.split("?")[1]).get("queue")).toBe("with-riders");
+    fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+    await waitFor(() => {
+      const lastPath = apiRawMock.mock.calls.filter(([path]) => path.startsWith("/parcels?")).at(-1)?.[0] as string;
+      const params = new URLSearchParams(lastPath.split("?")[1]);
+      expect(params.get("queue")).toBe("with-riders");
+      expect(params.has("shopId")).toBe(false);
+      expect(params.has("status")).toBe(false);
+    });
+  });
+
+  it("groups the date range accessibly and preserves both dates when other filters change", async () => {
+    mockParcelList([]);
+    apiMock.mockResolvedValue({ data: [] });
+    renderPage("/operations/dispatch?from=2026-12-01&to=2026-12-08");
+
+    const range = screen.getByRole("group", { name: "Date range" });
+    expect(within(range).getByLabelText("From date")).toHaveValue("2026-12-01");
+    expect(within(range).getByLabelText("To date")).toHaveValue("2026-12-08");
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "FAILED" } });
+    await waitFor(() => {
+      const path = apiRawMock.mock.calls.filter(([url]) => url.startsWith("/parcels?")).at(-1)?.[0] as string;
+      const params = new URLSearchParams(path.split("?")[1]);
+      expect(params.get("dateFrom")).toBe("2026-12-01");
+      expect(params.get("dateTo")).toBe("2026-12-08");
+      expect(params.get("status")).toBe("FAILED");
+    });
+
+    const originalWidth = window.innerWidth;
+    try {
+      for (const width of [1600, 1280, 1024, 800, 390]) {
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+        fireEvent(window, new Event("resize"));
+        expect(within(screen.getByRole("group", { name: "Date range" })).getByLabelText("From date")).toHaveValue("2026-12-01");
+        expect(within(screen.getByRole("group", { name: "Date range" })).getByLabelText("To date")).toHaveValue("2026-12-08");
+      }
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
+      fireEvent(window, new Event("resize"));
+    }
   });
 
   it("refreshes the parcel board and its supporting overdue, master, and reason data", async () => {
@@ -180,7 +244,7 @@ describe("OperationsPage", () => {
       customerName: "Customer",
       address: "Address",
       status: "OUT_FOR_DELIVERY",
-      codAmount: 25000,
+      codAmount: 70000,
       deliveryFee: 3000,
       batch: { label: "Batch", pickupDate: "2026-08-11T00:00:00.000Z", shop: { name: "Shop" } },
       rider: { id: "rider-1", user: { name: "Rider" } },
@@ -214,18 +278,23 @@ describe("OperationsPage", () => {
     fireEvent.change(screen.getByLabelText("Status TRK-1"), { target: { value: "PARTIAL" } });
     const dialog = screen.getByRole("dialog");
     fireEvent.change(within(dialog).getByLabelText("Reason code"), { target: { value: "CUSTOMER_SHORT" } });
-    fireEvent.change(within(dialog).getByRole("spinbutton"), { target: { value: "15000" } });
-    fireEvent.change(within(dialog).getByLabelText("Collection wallet"), { target: { value: "KBZ_PAY" } });
+    fireEvent.change(within(dialog).getByRole("spinbutton"), { target: { value: "60000" } });
     fireEvent.click(within(dialog).getByRole("button", { name: /save/i }));
 
-    await waitFor(() =>
-      expect(apiMock).toHaveBeenCalledWith(
-        "/parcels/parcel-1/status",
-        expect.objectContaining({
-          method: "POST",
-        }),
-      ),
-    );
+    await waitFor(() => expect(apiMock).toHaveBeenCalledWith(
+      "/parcels/parcel-1/status",
+      expect.objectContaining({ method: "POST" }),
+    ));
+    const statusCall = apiMock.mock.calls.find(([path]) => path === "/parcels/parcel-1/status");
+    expect(statusCall).toBeDefined();
+    const request = statusCall?.[1] as { method: string; body: string };
+    const payload = JSON.parse(request.body);
+    expect(payload).toEqual({ status: "PARTIAL", reasonCode: "CUSTOMER_SHORT", actualCodCollected: 60000 });
+    expect(payload).not.toHaveProperty("note");
+    expect(payload).not.toHaveProperty("walletId");
+    expect(payload).not.toHaveProperty("wallet");
+    expect(payload).not.toHaveProperty("receiptAmount");
+    expect(70000 - payload.actualCodCollected).toBe(10000);
   });
 
   it("keeps OS reporting out of the Dispatch Queue return filter", async () => {
@@ -255,9 +324,9 @@ describe("OperationsPage", () => {
     fireEvent.change(screen.getByLabelText("Status TRK-PAID"), { target: { value: "DELIVERED" } });
     fireEvent.click(screen.getByRole("button", { name: /Delivered — paid to OS/ }));
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText("OS credit created: 25,000 MMK")).toBeInTheDocument();
+    expect(within(dialog).getByText("OS credit after receipt confirmation: 25,000 MMK")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByLabelText("Include the full delivery fee in OS credit"));
-    expect(within(dialog).getByText("OS credit created: 28,000 MMK")).toBeInTheDocument();
+    expect(within(dialog).getByText("OS credit after receipt confirmation: 28,000 MMK")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Confirm paid to OS" }));
     await waitFor(() => expect(apiMock).toHaveBeenCalledWith("/parcels/parcel-paid/status", expect.objectContaining({
       method: "POST",
@@ -280,7 +349,7 @@ describe("OperationsPage", () => {
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByLabelText("Include the full delivery fee in OS credit")).toBeDisabled();
     expect(within(dialog).getByText(/Paid to OS applies to this parcel's COD only/)).toBeInTheDocument();
-    expect(within(dialog).getByText("OS credit created: 25,000 MMK")).toBeInTheDocument();
+    expect(within(dialog).getByText("OS credit after receipt confirmation: 25,000 MMK")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Confirm paid to OS" }));
     await waitFor(() => expect(apiMock).toHaveBeenCalledWith("/parcels/parcel-linked-paid/status", expect.objectContaining({
       method: "POST",
@@ -627,6 +696,9 @@ describe("OperationsPage", () => {
     expect(checkbox).toBeEnabled();
     fireEvent.click(checkbox);
     expect(checkbox).toBeChecked();
+    expect(screen.getByText("selected parcels")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
+    expect(checkbox).not.toBeChecked();
   });
 
   it("updates selected parcel statuses in one atomic bulk request", async () => {
@@ -693,7 +765,7 @@ describe("OperationsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delivered — paid to OS TRK-LINKED-CORRECTION" }));
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByLabelText("Include the full delivery fee in OS credit")).toBeDisabled();
-    expect(within(dialog).getByText("OS credit created: 25,000 MMK")).toBeInTheDocument();
+    expect(within(dialog).getByText("OS credit after receipt confirmation: 25,000 MMK")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Confirm paid to OS" }));
     await waitFor(() => expect(apiMock).toHaveBeenCalledWith("/parcels/parcel-linked-correction/status", expect.objectContaining({
       method: "POST",
@@ -1017,6 +1089,180 @@ describe("OperationsPage", () => {
     fireEvent.click(await screen.findByRole("button", { name: "OS Order ID" }));
     await waitFor(() => expect(apiRawMock).toHaveBeenCalledWith(expect.stringMatching(/sortBy=orderId&sortDirection=desc&page=1/)));
     expect(await screen.findByRole("columnheader", { name: "OS Order ID" })).toHaveAttribute("aria-sort", "descending");
+  });
+
+  it("uses one debounced URL-backed parcel search and keeps shop filters combined", async () => {
+    mockParcelList([]);
+    apiMock.mockImplementation((path: string) => Promise.resolve({ data: path === "/master-data" ? { shops: [], riders: [] } : [] }));
+    renderPage("/operations/dispatch?shopId=shop-1");
+    const search = screen.getByRole("textbox", { name: "Search parcels" });
+    fireEvent.change(search, { target: { value: "  Mg Mg  " } });
+    expect(screen.getByRole("button", { name: "Clear search" })).toBeInTheDocument();
+    await waitFor(() => expect(apiRawMock).toHaveBeenCalledWith(expect.stringMatching(/q=Mg\+Mg.*shopId=shop-1/)), { timeout: 3000 });
+    const lastParcelRequest = apiRawMock.mock.calls.filter(([path]) => path.startsWith("/parcels?")).at(-1)?.[0] as string;
+    expect(lastParcelRequest).toContain("q=Mg+Mg");
+    expect(lastParcelRequest).toContain("shopId=shop-1");
+    expect(lastParcelRequest).not.toContain("trackingNumber=");
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    await waitFor(() => expect(apiRawMock).toHaveBeenCalledWith(expect.stringMatching(/shopId=shop-1/)));
+  });
+
+  it("clears a stale selection during rapid searches and ignores late responses", async () => {
+    const parcelA = { id: "parcel-a", trackingNumber: "LTY-A", orderId: "OS-A", customerName: "A", status: "CREATED", codAmount: 1000, batch: { label: "Batch", shop: { name: "Shop" } }, rider: null };
+    const parcelB = { id: "parcel-b", trackingNumber: "LTY-B", orderId: "OS-B", customerName: "B", status: "CREATED", codAmount: 2000, batch: { label: "Batch", shop: { name: "Shop" } }, rider: null };
+    const parcelC = { id: "parcel-c", trackingNumber: "LTY-C", orderId: "OS-C", customerName: "C", status: "CREATED", codAmount: 3000, batch: { label: "Batch", shop: { name: "Shop" } }, rider: null };
+    const staleRefresh = deferred<ReturnType<typeof parcelListResponse>>();
+    const searchB = deferred<ReturnType<typeof parcelListResponse>>();
+    const searchC = deferred<ReturnType<typeof parcelListResponse>>();
+    let parcelARequests = 0;
+    apiRawMock.mockImplementation((path: string) => {
+      if (path.startsWith("/parcels?")) {
+        const params = new URLSearchParams(path.split("?")[1]);
+        const query = params.get("q");
+        if (query === "parcel a") return ++parcelARequests === 1 ? Promise.resolve(parcelListResponse([parcelA])) : staleRefresh.promise;
+        if (query === "parcel b") return searchB.promise;
+        if (query === "parcel c") return searchC.promise;
+        return Promise.resolve(parcelListResponse([]));
+      }
+      return Promise.resolve({ json: async () => ({ data: [] }), blob: async () => new Blob(), headers: new Headers() });
+    });
+    apiMock.mockImplementation((path: string) => Promise.resolve({ data: path === "/master-data" ? { shops: [], riders: [] } : [] }));
+
+    renderPage("/operations/dispatch?q=parcel%20a");
+    await screen.findByText("LTY-A");
+    fireEvent.click(screen.getByRole("checkbox", { name: /select LTY-A/i }));
+    const bulkAction = screen.getByRole("button", { name: "Reschedule selected parcels" });
+    expect(bulkAction).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(parcelARequests).toBe(2));
+    expect(screen.getByRole("button", { name: "Reschedule selected parcels" })).toBeDisabled();
+
+    const search = screen.getByRole("textbox", { name: "Search parcels" });
+    fireEvent.change(search, { target: { value: "parcel b" } });
+    expect(screen.queryByText("selected parcels")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reschedule selected parcels" })).not.toBeInTheDocument();
+    await waitFor(() => expect(apiRawMock.mock.calls.some(([path]) => String(path).includes("q=parcel+b"))).toBe(true));
+
+    fireEvent.change(search, { target: { value: "parcel c" } });
+    expect(screen.queryByText("selected parcels")).not.toBeInTheDocument();
+    await waitFor(() => expect(apiRawMock.mock.calls.some(([path]) => String(path).includes("q=parcel+c"))).toBe(true));
+
+    staleRefresh.resolve(parcelListResponse([parcelA]));
+    searchB.resolve(parcelListResponse([parcelB]));
+    await waitFor(() => expect(screen.queryByText("LTY-B")).not.toBeInTheDocument());
+    expect(screen.queryByText("selected parcels")).not.toBeInTheDocument();
+
+    searchC.resolve(parcelListResponse([parcelC]));
+    await screen.findByText("LTY-C");
+    expect(screen.queryByText("selected parcels")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: /select LTY-C/i }));
+    expect(screen.getByText("selected parcels")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reschedule selected parcels" })).toBeEnabled();
+  });
+
+  it("clears selection when server-scoped results change after a refresh", async () => {
+    const parcelA = { id: "hub-a", trackingNumber: "LTY-HUB-A", orderId: "OS-A", customerName: "A", status: "CREATED", codAmount: 1000, batch: { label: "Batch", shop: { name: "Shop" } }, rider: null };
+    const parcelB = { id: "hub-b", trackingNumber: "LTY-HUB-B", orderId: "OS-B", customerName: "B", status: "CREATED", codAmount: 2000, batch: { label: "Batch", shop: { name: "Shop" } }, rider: null };
+    const changedScope = deferred<ReturnType<typeof parcelListResponse>>();
+    let parcelRequests = 0;
+    apiRawMock.mockImplementation((path: string) => {
+      if (path.startsWith("/parcels?")) {
+        return ++parcelRequests === 1 ? Promise.resolve(parcelListResponse([parcelA])) : changedScope.promise;
+      }
+      return Promise.resolve({ json: async () => ({ data: [] }), blob: async () => new Blob(), headers: new Headers() });
+    });
+    apiMock.mockImplementation((path: string) => Promise.resolve({ data: path === "/master-data" ? { shops: [], riders: [] } : [] }));
+
+    renderPage();
+    await screen.findByText("LTY-HUB-A");
+    fireEvent.click(screen.getByRole("checkbox", { name: /select LTY-HUB-A/i }));
+    expect(screen.getByText("selected parcels")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(parcelRequests).toBe(2));
+    expect(screen.getByRole("button", { name: "Reschedule selected parcels" })).toBeDisabled();
+    changedScope.resolve(parcelListResponse([parcelB]));
+
+    await screen.findByText("LTY-HUB-B");
+    expect(screen.queryByText("selected parcels")).not.toBeInTheDocument();
+  });
+
+  it("clears selection when pagination, sorting, and unified text search change", async () => {
+    const parcelA = { id: "page-a", trackingNumber: "LTY-PAGE-A", orderId: "OS-A", customerName: "A", status: "CREATED", codAmount: 1000, batch: { label: "Batch", shop: { name: "Shop" } }, rider: null };
+    const parcelB = { id: "page-b", trackingNumber: "LTY-PAGE-B", orderId: "OS-B", customerName: "B", status: "CREATED", codAmount: 2000, batch: { label: "Batch", shop: { name: "Shop" } }, rider: null };
+    apiRawMock.mockImplementation((path: string) => {
+      if (!path.startsWith("/parcels?")) return Promise.resolve({ json: async () => ({ data: [] }), blob: async () => new Blob(), headers: new Headers() });
+      const params = new URLSearchParams(path.split("?")[1]);
+      return Promise.resolve(parcelListResponse(params.get("page") === "2" ? [parcelB] : [parcelA], Number(params.get("page") ?? 1), 2, 2));
+    });
+    apiMock.mockImplementation((path: string) => Promise.resolve({ data: path === "/master-data" ? { shops: [], riders: [] } : [] }));
+
+    renderPage();
+    await screen.findByText("LTY-PAGE-A");
+    fireEvent.click(screen.getByRole("checkbox", { name: /select LTY-PAGE-A/i }));
+    expect(screen.getByText("selected parcels")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.queryByText("selected parcels")).not.toBeInTheDocument();
+    await screen.findByText("LTY-PAGE-B");
+    fireEvent.click(screen.getByRole("checkbox", { name: /select LTY-PAGE-B/i }));
+    expect(screen.getByText("selected parcels")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "OS Order ID" }));
+    expect(screen.queryByText("selected parcels")).not.toBeInTheDocument();
+    await waitFor(() => expect(apiRawMock).toHaveBeenCalledWith(expect.stringMatching(/sortBy=orderId/)));
+
+    await screen.findByText("LTY-PAGE-A");
+    fireEvent.click(screen.getByRole("checkbox", { name: /select LTY-PAGE-A/i }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Search parcels" }), { target: { value: "OS-A" } });
+    expect(screen.queryByText("selected parcels")).not.toBeInTheDocument();
+    await waitFor(() => expect(apiRawMock).toHaveBeenCalledWith(expect.stringMatching(/q=OS-A/)), { timeout: 3000 });
+  });
+
+  it("keeps one visible search field and preserves legacy text filters until Clear all", async () => {
+    mockParcelList([]);
+    apiMock.mockImplementation((path: string) => Promise.resolve({ data: path === "/master-data" ? { shops: [], riders: [] } : [] }));
+    renderPage("/operations/dispatch?queue=with-riders&q=LTY-SEARCH&orderId=LEGACY-ORDER&customerName=Legacy%20Customer&township=Hlaing&shopId=shop-1");
+
+    expect(screen.getAllByRole("textbox", { name: "Search parcels" })).toHaveLength(1);
+    expect(screen.queryByRole("textbox", { name: "OS Order ID" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Customer" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Township" })).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      const request = apiRawMock.mock.calls.filter(([path]) => path.startsWith("/parcels?")).at(-1)?.[0] as string;
+      const params = new URLSearchParams(request.split("?")[1]);
+      expect(params.get("q")).toBe("LTY-SEARCH");
+      expect(params.get("orderId")).toBe("LEGACY-ORDER");
+      expect(params.get("customerName")).toBe("Legacy Customer");
+      expect(params.get("township")).toBe("Hlaing");
+      expect(params.get("shopId")).toBe("shop-1");
+      expect(params.get("queue")).toBe("with-riders");
+    }, { timeout: 3000 });
+    expect(screen.getByText("OS Order ID: LEGACY-ORDER")).toBeVisible();
+    expect(screen.getByText("Customer: Legacy Customer")).toBeVisible();
+    expect(screen.getByText("Township: Hlaing")).toBeVisible();
+
+    const advancedFilters = screen.getByText("More filters");
+    const advancedFilterDetails = advancedFilters.closest("details");
+    expect(advancedFilterDetails).toHaveAttribute("open");
+    fireEvent.click(advancedFilters);
+    await waitFor(() => expect(advancedFilterDetails).not.toHaveAttribute("open"));
+    expect(screen.getByText("OS Order ID: LEGACY-ORDER")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+    await waitFor(() => {
+      const request = apiRawMock.mock.calls.filter(([path]) => path.startsWith("/parcels?")).at(-1)?.[0] as string;
+      const params = new URLSearchParams(request.split("?")[1]);
+      expect(params.get("queue")).toBe("with-riders");
+      expect(params.has("q")).toBe(false);
+      expect(params.has("orderId")).toBe(false);
+      expect(params.has("customerName")).toBe(false);
+      expect(params.has("township")).toBe(false);
+      expect(params.has("shopId")).toBe(false);
+    });
+    expect(screen.queryByText("OS Order ID: LEGACY-ORDER")).not.toBeInTheDocument();
   });
 
   it("offers a previewed void only for eligible parcels and authorized roles", async () => {

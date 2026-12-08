@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type SetStateAction } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
@@ -18,7 +18,7 @@ export function useDispatchState({ workspace = "dispatch" }: { workspace?: "disp
   const workspaceQueue = workspace === "returns" ? "return-to-os" : "";
   const [filters, setFilters] = useState<Filters>(() => dispatchFiltersFromSearch(searchParams,workspaceQueue));
   const [page, setPage] = useState(1);
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selection, setSelection] = useState<{ scope: string; parcelIds: string[] }>({ scope: "", parcelIds: [] });
   const [riderId, setRiderId] = useState("");
   const [linkRiderId, setLinkRiderId] = useState("");
   const [linkOpen, setLinkOpen] = useState(false);
@@ -60,7 +60,6 @@ export function useDispatchState({ workspace = "dispatch" }: { workspace?: "disp
   const [reasonPrompt, setReasonPrompt] = useState<{ parcel: Parcel; status: "FAILED" | "REJECTED" | "PENDING_RETURN" } | null>(null);
   const [rejectAsCancelled, setRejectAsCancelled] = useState(false);
   const [actualCod, setActualCod] = useState("");
-  const [collectionWallet, setCollectionWallet] = useState("");
   const [reasonCode, setReasonCode] = useState("");
   const [reasonNote, setReasonNote] = useState("");
   const [message, setMessage] = useState<string | null>(null);
@@ -78,7 +77,6 @@ export function useDispatchState({ workspace = "dispatch" }: { workspace?: "disp
   const [failedDecisionReason, setFailedDecisionReason] = useState("");
   const [returnDate, setReturnDate] = useState(hubBusinessDate());
   const returnRequest = useRef<string | null>(null);
-  const selectionScope = useRef("");
 
   useEffect(() => {
     const next=dispatchFiltersFromSearch(searchParams,workspaceQueue);
@@ -87,17 +85,33 @@ export function useDispatchState({ workspace = "dispatch" }: { workspace?: "disp
     );
   }, [searchParams, workspaceQueue]);
 
-  const { queryString, parcels, overdueUnsent, masters, batches, reasons, townships, editZones } = useDispatchData(filters, page, editing, editForm.townshipId);
+  const { queryString, parcels, overdueUnsent, masters, batches, reasons, townships, editZones, isSearchTooShort, isSearchDebouncing } = useDispatchData(filters, page, editing, editForm.townshipId);
+  const selectionScope = JSON.stringify({
+    queryString,
+    resultParcelIds: (parcels.data?.items ?? []).map((parcel) => parcel.id).sort(),
+    textFilters: [filters.q, filters.trackingNumber, filters.orderId, filters.customerName, filters.township]
+      .map((value) => value.trim().replace(/\s+/g, " ")),
+    workspace,
+    userId: user?.id ?? null,
+    role: user?.role ?? null,
+  });
+  const selectionMatchesCurrentScope = selection.scope === selectionScope;
+  const selected = selectionMatchesCurrentScope ? selection.parcelIds : [];
+  const setSelected = (action: SetStateAction<string[]>) => {
+    setSelection((current) => {
+      const currentIds = current.scope === selectionScope ? current.parcelIds : [];
+      const parcelIds = typeof action === "function" ? action(currentIds) : action;
+      return { scope: selectionScope, parcelIds };
+    });
+  };
   useEffect(() => {
-    if (!selectionScope.current) {
-      selectionScope.current = queryString;
-      return;
-    }
-    if (selectionScope.current !== queryString) {
-      selectionScope.current = queryString;
-      setSelected([]);
-    }
-  }, [queryString]);
+    setSelection((current) => current.scope === selectionScope ? current : { scope: selectionScope, parcelIds: [] });
+    setLinkOpen(false);
+    setReturnOpen(false);
+    setRescheduleOpen(false);
+    setBulkDeliveryChoice(false);
+    setBulkPaidToOs(false);
+  }, [selectionScope]);
 
   useEffect(() => {
     if (!editing) return;
@@ -126,5 +140,29 @@ export function useDispatchState({ workspace = "dispatch" }: { workspace?: "disp
     (reason) => reason.active && (bulkStatus === "FAILED" || bulkStatus === "REJECTED") && reason.outcome === bulkStatus,
   );
 
-  return { t, i18n, user, searchParams, setSearchParams, queryClient, canDispatchEdit, canPaidToOsHandover, workspaceQueue, filters, setFilters, page, setPage, selected, setSelected, riderId, setRiderId, linkRiderId, setLinkRiderId, linkOpen, setLinkOpen, linkReason, setLinkReason, unlinkingGroupId, setUnlinkingGroupId, unlinkReason, setUnlinkReason, bulkRiderId, setBulkRiderId, bulkStatus, setBulkStatus, bulkReasonCode, setBulkReasonCode, bulkOverrideNote, setBulkOverrideNote, manifestOpen, setManifestOpen, manifestRiderIds, setManifestRiderIds, manifestStatuses, setManifestStatuses, manifestDatePreset, setManifestDatePreset, manifestDateFrom, setManifestDateFrom, manifestDateTo, setManifestDateTo, partial, setPartial, deliveryChoice, setDeliveryChoice, paidToOs, setPaidToOs, bulkDeliveryChoice, setBulkDeliveryChoice, bulkPaidToOs, setBulkPaidToOs, includeDeliveryFee, setIncludeDeliveryFee, editing, setEditing, voiding, setVoiding, historyParcel, setHistoryParcel, editForm, setEditForm, correctingRider, setCorrectingRider, correctRiderId, setCorrectRiderId, correctReason, setCorrectReason, reasonPrompt, setReasonPrompt, rejectAsCancelled, setRejectAsCancelled, actualCod, setActualCod, collectionWallet, setCollectionWallet, reasonCode, setReasonCode, reasonNote, setReasonNote, message, setMessage, rescheduleOpen, setRescheduleOpen, rescheduleDate, setRescheduleDate, rescheduleReason, setRescheduleReason, returnOpen, setReturnOpen, returnListOpen, setReturnListOpen, includePaidToOsHandover, setIncludePaidToOsHandover, paidToOsDateFrom, setPaidToOsDateFrom, paidToOsDateTo, setPaidToOsDateTo, paidToOsShopId, setPaidToOsShopId, paidToOsRiderId, setPaidToOsRiderId, failedDecision, setFailedDecision, failedDecisionReason, setFailedDecisionReason, returnDate, setReturnDate, returnRequest, selectionScope, queryString, parcels, overdueUnsent, masters, batches, reasons, townships, editZones, visible, pagination, reasonList, reasonLabel, selectedReason, promptReasons, partialReasons, bulkReasons };
+  const bulkActionsPending = isSearchDebouncing || parcels.isFetching;
+  return {
+    t, i18n, user, searchParams, setSearchParams, queryClient, canDispatchEdit, canPaidToOsHandover, workspaceQueue,
+    filters, setFilters, page, setPage, selected, setSelected, bulkActionsPending, riderId, setRiderId,
+    linkRiderId, setLinkRiderId, linkOpen: linkOpen && selectionMatchesCurrentScope, setLinkOpen, linkReason, setLinkReason,
+    unlinkingGroupId, setUnlinkingGroupId, unlinkReason, setUnlinkReason, bulkRiderId, setBulkRiderId,
+    bulkStatus, setBulkStatus, bulkReasonCode, setBulkReasonCode, bulkOverrideNote, setBulkOverrideNote,
+    manifestOpen, setManifestOpen, manifestRiderIds, setManifestRiderIds, manifestStatuses, setManifestStatuses,
+    manifestDatePreset, setManifestDatePreset, manifestDateFrom, setManifestDateFrom, manifestDateTo, setManifestDateTo,
+    partial, setPartial, deliveryChoice, setDeliveryChoice, paidToOs, setPaidToOs,
+    bulkDeliveryChoice: bulkDeliveryChoice && selectionMatchesCurrentScope, setBulkDeliveryChoice,
+    bulkPaidToOs: bulkPaidToOs && selectionMatchesCurrentScope, setBulkPaidToOs, includeDeliveryFee, setIncludeDeliveryFee,
+    editing, setEditing, voiding, setVoiding, historyParcel, setHistoryParcel, editForm, setEditForm,
+    correctingRider, setCorrectingRider, correctRiderId, setCorrectRiderId, correctReason, setCorrectReason,
+    reasonPrompt, setReasonPrompt, rejectAsCancelled, setRejectAsCancelled, actualCod, setActualCod,
+    reasonCode, setReasonCode, reasonNote, setReasonNote, message, setMessage,
+    rescheduleOpen: rescheduleOpen && selectionMatchesCurrentScope, setRescheduleOpen, rescheduleDate, setRescheduleDate,
+    rescheduleReason, setRescheduleReason, returnOpen: returnOpen && selectionMatchesCurrentScope, setReturnOpen,
+    returnListOpen, setReturnListOpen, includePaidToOsHandover, setIncludePaidToOsHandover,
+    paidToOsDateFrom, setPaidToOsDateFrom, paidToOsDateTo, setPaidToOsDateTo, paidToOsShopId, setPaidToOsShopId,
+    paidToOsRiderId, setPaidToOsRiderId, failedDecision, setFailedDecision, failedDecisionReason, setFailedDecisionReason,
+    returnDate, setReturnDate, returnRequest, selectionScope, queryString, parcels, overdueUnsent, masters, batches,
+    reasons, townships, editZones, visible, pagination, reasonList, reasonLabel, selectedReason, promptReasons,
+    partialReasons, bulkReasons, isSearchTooShort, isSearchDebouncing,
+  };
 }

@@ -15,9 +15,8 @@ export function parseCollectedCod(value: string, originalCod: number): number | 
   return Number.isSafeInteger(collected) && collected >= 0 && collected <= originalCod ? collected : undefined;
 }
 
-export type CollectionWallet = "CASH" | "KBZ_PAY" | "WAVE_PAY";
-export type OutcomeInput = { outcome: Outcome; reason: string; note?: string; noteRequired?: boolean; actualCod: string; originalCod: number; collectionWallet: CollectionWallet | "" };
-export type OutcomeValidationError = "reason" | "noteRequired" | "actualCodRequired" | "actualCodInvalid" | "collectionWalletRequired";
+export type OutcomeInput = { outcome: Outcome; reason: string; note?: string; noteRequired?: boolean; actualCod: string; originalCod: number };
+export type OutcomeValidationError = "reason" | "noteRequired" | "actualCodRequired" | "actualCodInvalid";
 
 export function buildOutcomePayload(input: OutcomeInput): { payload?: Record<string, string | number>; error?: OutcomeValidationError } {
   if (!hasRequiredReason(input.outcome, input.reason)) return { error: "reason" };
@@ -29,6 +28,5 @@ export function buildOutcomePayload(input: OutcomeInput): { payload?: Record<str
   if (!input.actualCod.trim()) return { error: "actualCodRequired" };
   const actualCodCollected = parseCollectedCod(input.actualCod, input.originalCod);
   if (actualCodCollected === undefined) return { error: "actualCodInvalid" };
-  if (!input.collectionWallet) return { error: "collectionWalletRequired" };
-  return { payload: { ...payload, actualCodCollected, collectionWallet: input.collectionWallet } };
+  return { payload: { ...payload, actualCodCollected } };
 }

@@ -27,7 +27,7 @@ describe("Link suggestions", () => {
     apiMock.mockImplementation((path: string) => Promise.resolve({ data: path.endsWith("link-suggestions") ? { groups: [suggestion], scanned: 2, omittedCandidates: 0 } : {} }));
     show();
     expect(apiMock).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Find likely links" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review suggestions" }));
     fireEvent.click(await screen.findByRole("button", { name: "Review possible link" }));
     const dialog = screen.getByRole("dialog", { name: "Review possible link" });
     expect(dialog).toHaveTextContent("Road 1");
@@ -49,5 +49,47 @@ describe("Link suggestions", () => {
     render(<QueryClientProvider client={client}><LinkSuggestionsPanel enabled={false} riders={[]} /></QueryClientProvider>);
     expect(screen.queryByRole("heading", { name: "Possible linked deliveries" })).not.toBeInTheDocument();
     expect(apiMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps suggestions collapsed until review and reuses results when collapsed and reopened", async () => {
+    apiMock.mockImplementation((path: string) => Promise.resolve({
+      data: path.endsWith("link-suggestions")
+        ? { groups: [suggestion], scanned: 2, omittedGroups: 0, omittedCandidates: 0, unscannedParcelCount: 0 }
+        : {},
+    }));
+
+    show();
+
+    expect(screen.getByRole("heading", { name: "Possible linked deliveries" })).toBeVisible();
+    expect(screen.getByText("Possible matches use the same shop, customer name and phone. Nothing is linked automatically.")).toBeVisible();
+    expect(screen.queryByText(/suggestions available/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Customer", { selector: "p" })).not.toBeInTheDocument();
+    expect(apiMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Review suggestions" }));
+    expect(await screen.findByText("Customer", { selector: "p" })).toBeVisible();
+    expect(screen.getByText("1 suggestions available")).toBeVisible();
+    expect(apiMock.mock.calls.filter(([path]) => path.endsWith("link-suggestions"))).toHaveLength(1);
+    expect(apiMock).not.toHaveBeenCalledWith("/operations/parcels/link", expect.anything());
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse suggestions" }));
+    expect(screen.queryByRole("button", { name: "Review possible link" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Review suggestions" }));
+    expect(await screen.findByRole("button", { name: "Review possible link" })).toBeVisible();
+    expect(apiMock.mock.calls.filter(([path]) => path.endsWith("link-suggestions"))).toHaveLength(1);
+    expect(apiMock).not.toHaveBeenCalledWith("/operations/parcels/link", expect.anything());
+  });
+
+  it("retains the empty and error states after suggestions are expanded", async () => {
+    apiMock.mockResolvedValue({ data: { groups: [], scanned: 0, omittedGroups: 0, omittedCandidates: 0, unscannedParcelCount: 0 } });
+    const view = show();
+    fireEvent.click(screen.getByRole("button", { name: "Review suggestions" }));
+    expect(await screen.findByText("No possible links need review right now.")).toBeVisible();
+
+    view.unmount();
+    apiMock.mockRejectedValue(new Error("offline"));
+    show();
+    fireEvent.click(screen.getByRole("button", { name: "Review suggestions" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load link suggestions. Try refreshing.");
   });
 });

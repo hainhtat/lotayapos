@@ -21,6 +21,7 @@ describe("OUT_FOR_DELIVERY to DELIVERED without open delivery way", () => {
   const parcelReuseWayId = `ofd-parcel-reuse-${suffix}`;
   const parcelOfdSupersedeId = `ofd-parcel-ofd-super-${suffix}`;
   const parcelLegacyFeeId = `ofd-parcel-legacy-fee-${suffix}`;
+  const parcelPartialCodId = `ofd-parcel-partial-cod-${suffix}`;
   const otherRiderId = `ofd-other-rider-${suffix}`;
   const otherRiderUserId = `ofd-other-rider-user-${suffix}`;
 
@@ -79,6 +80,11 @@ describe("OUT_FOR_DELIVERY to DELIVERED without open delivery way", () => {
         advancePaid: 0,
       },
     });
+    await prisma.reasonCode.upsert({
+      where: { code: `TEST_PARTIAL_${suffix}`.toUpperCase() },
+      update: {},
+      create: { code: `TEST_PARTIAL_${suffix}`.toUpperCase(), labelEn: "Test partial", labelMy: "စမ်းသပ်", outcome: "PARTIAL", noteRequired: false },
+    });
     await prisma.parcel.create({
       data: {
         id: parcelMissingWayId,
@@ -93,6 +99,7 @@ describe("OUT_FOR_DELIVERY to DELIVERED without open delivery way", () => {
         riderId,
       },
     });
+    await prisma.parcel.create({ data: { id: parcelPartialCodId, batchId, trackingNumber: `OFD-PARTIAL-${suffix}`, customerName: "Partial customer", address: "9 Road", codAmount: 70000, deliveryFee: 0, advanceAmount: 20000, status: "OUT_FOR_DELIVERY", riderId } });
     await prisma.parcel.create({
       data: {
         id: parcelPaidToOsId,
@@ -259,7 +266,7 @@ describe("OUT_FOR_DELIVERY to DELIVERED without open delivery way", () => {
   });
 
   afterAll(async () => {
-    const parcelIds = [parcelMissingWayId, parcelPaidToOsId, parcelPaidToOsFeeId, parcelMismatchWayId, parcelConflictWayId, parcelReuseWayId, parcelOfdSupersedeId, parcelLegacyFeeId];
+    const parcelIds = [parcelMissingWayId, parcelPaidToOsId, parcelPaidToOsFeeId, parcelMismatchWayId, parcelConflictWayId, parcelReuseWayId, parcelOfdSupersedeId, parcelLegacyFeeId, parcelPartialCodId];
     await prisma.alert.deleteMany({ where: { parcelId: { in: parcelIds } } });
     await prisma.statusHistory.deleteMany({ where: { parcelId: { in: parcelIds } } });
     await prisma.deliveryWay.deleteMany({ where: { parcelId: { in: parcelIds } } });
@@ -272,6 +279,11 @@ describe("OUT_FOR_DELIVERY to DELIVERED without open delivery way", () => {
         ],
       },
     });
+    const settlements = await prisma.settlement.findMany({ where: { riderId }, select: { id: true } });
+    const settlementIds = settlements.map((row) => row.id);
+    await prisma.settlementLine.deleteMany({ where: { settlementId: { in: settlementIds } } });
+    await prisma.settlement.deleteMany({ where: { id: { in: settlementIds } } });
+    await prisma.riderSettlementDeclaration.deleteMany({ where: { riderId } });
     const entries = await prisma.journalEntry.findMany({
       where: {
         OR: [
@@ -289,6 +301,7 @@ describe("OUT_FOR_DELIVERY to DELIVERED without open delivery way", () => {
     }
     await prisma.cashbookDay.deleteMany({ where: { hubId } });
     await prisma.parcel.deleteMany({ where: { id: { in: parcelIds } } });
+    await prisma.reasonCode.deleteMany({ where: { code: `TEST_PARTIAL_${suffix}`.toUpperCase() } });
     await prisma.batch.deleteMany({ where: { id: batchId } });
     await prisma.rider.deleteMany({ where: { id: { in: [riderId, otherRiderId] } } });
     await prisma.user.deleteMany({ where: { id: { in: [dispatcherId, financeId, riderUserId, otherRiderUserId] } } });
@@ -337,10 +350,75 @@ describe("OUT_FOR_DELIVERY to DELIVERED without open delivery way", () => {
         expect.objectContaining({ account: "DELIVERY_FEE_REVENUE", debit: 0, credit: 2000 }),
       ]),
     );
+    expect(receivable!.lines.some((line) => line.account.startsWith("WALLET_"))).toBe(false);
+    const retry = await request(app).post(`/api/v1/parcels/${parcelMissingWayId}/status`)
+      .set("Authorization", `Bearer ${dispatcherToken()}`)
+      .send({ status: "DELIVERED" });
+    expect(retry.status).not.toBe(200);
+    expect(await prisma.journalEntry.count({ where: { sourceType: "RIDER_RECEIVABLE_RECOGNITION", sourceId: parcelMissingWayId } })).toBe(1);
     const recognition = await prisma.riderReceivableRecognition.findUnique({
       where: { sourceType_sourceId: { sourceType: "RIDER_RECEIVABLE_RECOGNITION", sourceId: parcelMissingWayId } },
     });
     expect(recognition).toMatchObject({ riderId, codAmount: 10000, deliveryFee: 2000, commissionAmount: 800 });
+  });
+
+  test("records Partial COD as rider receivable and recognizes only confirmed split-wallet handovers", async () => {
+    const businessDate = new Date().toISOString().slice(0, 10);
+    const outstandingPath = `/api/v1/finance/rider-outstanding?businessDate=${businessDate}`;
+    const before = await request(app).get(outstandingPath).set("Authorization", `Bearer ${financeToken()}`);
+    expect(before.status).toBe(200);
+    const previousOutstanding = before.body.data.find((row: { rider: { id: string } }) => row.rider.id === riderId)?.outstandingAmount ?? 0;
+
+    const outcome = await request(app).post(`/api/v1/parcels/${parcelPartialCodId}/status`)
+      .set("Authorization", `Bearer ${dispatcherToken()}`)
+      .send({ status: "PARTIAL", reasonCode: `TEST_PARTIAL_${suffix}`.toUpperCase(), actualCodCollected: 60000 });
+    expect(outcome.status).toBe(200);
+    const collection = await prisma.journalEntry.findUnique({
+      where: { sourceType_sourceId: { sourceType: "PARTIAL_RETURN_COLLECTION", sourceId: parcelPartialCodId } },
+      include: { lines: true },
+    });
+    expect(collection?.lines).toEqual(expect.arrayContaining([
+      expect.objectContaining({ account: "RIDER_RECEIVABLE", debit: 60000, credit: 0 }),
+      expect.objectContaining({ account: "CUSTOMER_COD_RECEIVABLE", debit: 0, credit: 60000 }),
+    ]));
+    expect(collection?.lines.some((line) => line.account.startsWith("WALLET_"))).toBe(false);
+    const recognition = await prisma.riderReceivableRecognition.findUnique({ where: { sourceType_sourceId: { sourceType: "PARTIAL_RETURN_COLLECTION", sourceId: parcelPartialCodId } } });
+    expect(recognition).toMatchObject({ riderId, codAmount: 60000, receivableAmount: 60000 });
+    const duplicateOutcome = await request(app).post(`/api/v1/parcels/${parcelPartialCodId}/status`)
+      .set("Authorization", `Bearer ${dispatcherToken()}`)
+      .send({ status: "PARTIAL", reasonCode: `TEST_PARTIAL_${suffix}`.toUpperCase(), actualCodCollected: 60000 });
+    expect(duplicateOutcome.status).not.toBe(200);
+    expect(await prisma.journalEntry.count({ where: { sourceType: "PARTIAL_RETURN_COLLECTION", sourceId: parcelPartialCodId } })).toBe(1);
+
+    const afterOutcome = await request(app).get(outstandingPath).set("Authorization", `Bearer ${financeToken()}`);
+    expect(afterOutcome.body.data.find((row: { rider: { id: string } }) => row.rider.id === riderId)?.outstandingAmount).toBe(previousOutstanding + 60000);
+
+    const receiptPayload = { riderId, businessDate, cash: 1000, kbzPay: 2000, wavePay: 3000, idempotencyKey: `partial-receipt-${suffix}`, manualEntryReason: "Verified rider handover" };
+    const receipt = await request(app).post("/api/v1/finance/rider-settlements").set("Authorization", `Bearer ${financeToken()}`).send(receiptPayload);
+    expect(receipt.status).toBe(201);
+    const replay = await request(app).post("/api/v1/finance/rider-settlements").set("Authorization", `Bearer ${financeToken()}`).send(receiptPayload);
+    expect(replay.status).toBe(201);
+    expect(replay.body.data.id).toBe(receipt.body.data.id);
+    expect(await prisma.journalEntry.count({ where: { sourceType: "RIDER_SETTLEMENT", sourceId: receipt.body.data.id } })).toBe(1);
+    const settlementJournal = await prisma.journalEntry.findUnique({ where: { sourceType_sourceId: { sourceType: "RIDER_SETTLEMENT", sourceId: receipt.body.data.id } }, include: { lines: true } });
+    expect(settlementJournal?.lines).toEqual(expect.arrayContaining([
+      expect.objectContaining({ account: "WALLET_CASH", debit: 1000, credit: 0 }),
+      expect.objectContaining({ account: "WALLET_KBZ_PAY", debit: 2000, credit: 0 }),
+      expect.objectContaining({ account: "WALLET_WAVE_PAY", debit: 3000, credit: 0 }),
+      expect.objectContaining({ account: "RIDER_RECEIVABLE", debit: 0, credit: 6000 }),
+    ]));
+    const afterReceipt = await request(app).get(outstandingPath).set("Authorization", `Bearer ${financeToken()}`);
+    expect(afterReceipt.body.data.find((row: { rider: { id: string } }) => row.rider.id === riderId)?.outstandingAmount).toBe(previousOutstanding + 54000);
+
+    const reversed = await request(app).post("/api/v1/finance/ledger/reversals").set("Authorization", `Bearer ${financeToken()}`).send({ sourceType: "RIDER_SETTLEMENT", sourceId: receipt.body.data.id, businessDate, reason: "Receipt correction" });
+    expect(reversed.status).toBe(201);
+    const afterReversal = await request(app).get(outstandingPath).set("Authorization", `Bearer ${financeToken()}`);
+    expect(afterReversal.body.data.find((row: { rider: { id: string } }) => row.rider.id === riderId)?.outstandingAmount).toBe(previousOutstanding + 60000);
+
+    const collectionReversal = await request(app).post("/api/v1/finance/ledger/reversals").set("Authorization", `Bearer ${financeToken()}`).send({ sourceType: "PARTIAL_RETURN_COLLECTION", sourceId: parcelPartialCodId, businessDate, reason: "Correct Partial COD recognition" });
+    expect(collectionReversal.status).toBe(201);
+    const afterCollectionReversal = await request(app).get(outstandingPath).set("Authorization", `Bearer ${financeToken()}`);
+    expect(afterCollectionReversal.body.data.find((row: { rider: { id: string } }) => row.rider.id === riderId)?.outstandingAmount).toBe(previousOutstanding);
   });
 
   test("holds paid-to-OS credit until Finance confirms receipt", async () => {

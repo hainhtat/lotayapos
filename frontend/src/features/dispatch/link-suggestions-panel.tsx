@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link2, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Link2, RefreshCw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api } from "@/lib/api";
 import { ModalPortal } from "@/components/modal-portal";
@@ -41,6 +41,9 @@ export function LinkSuggestionsPanel({ enabled, riders }: { enabled: boolean; ri
     queryKey: ["parcel-link-suggestions"],
     enabled: enabled && expanded,
     queryFn: () => api<SuggestionsResponse>("/operations/parcels/link-suggestions").then((response) => response.data),
+    // Expanding a cached panel should not issue another request. Link mutations
+    // invalidate this query, and staff can always refresh it explicitly.
+    staleTime: Infinity,
   });
   const link = useMutation({
     mutationFn: () => api("/operations/parcels/link", {
@@ -72,19 +75,27 @@ export function LinkSuggestionsPanel({ enabled, riders }: { enabled: boolean; ri
   const selectedParcels = review?.parcels.filter((parcel) => selectedIds.includes(parcel.id)) ?? [];
   const baseFee = Math.max(0, ...selectedParcels.map((parcel) => parcel.deliveryFee ?? 0));
   const linkedFee = baseFee + Math.max(0, selectedParcels.length - 1) * 1000;
+  const suggestionCount = suggestions.data?.groups.length;
   return <>
     <section aria-labelledby="link-suggestions-title" className="mt-3 rounded-xl border border-sky-200 bg-sky-50/60 p-3 dark:border-sky-800 dark:bg-sky-950/20">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-1">
           <h3 id="link-suggestions-title" className="flex items-center gap-2 text-sm font-bold"><Link2 aria-hidden="true" size={16} />{t("linkSuggestionsTitle")}</h3>
-          <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{t("linkSuggestionsHelp")}</p>
+          <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{t("linkSuggestionsCompactHelp")}</p>
+          {suggestionCount !== undefined && <p role="status" className="mt-1 text-xs font-semibold text-sky-800 dark:text-sky-200">{t("linkSuggestionsAvailableCount", { count: suggestionCount })}</p>}
         </div>
-        <button type="button" onClick={() => { if (expanded) void suggestions.refetch(); else setExpanded(true); }} disabled={suggestions.isFetching} className="rounded-md border border-sky-300 px-3 py-1.5 text-xs font-semibold text-sky-800 disabled:opacity-50 dark:border-sky-700 dark:text-sky-200">{expanded ? t("refresh") : t("findLinkSuggestions")}</button>
+        {!expanded ? <button type="button" aria-expanded="false" aria-controls="link-suggestions-results" onClick={() => setExpanded(true)} className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-sky-300 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-white/70 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-sky-700 dark:text-sky-200 dark:hover:bg-white/5">{t("reviewLinkSuggestions")}<ChevronDown aria-hidden="true" size={14}/></button>
+          : <div className="flex shrink-0 items-center gap-2">
+            <button type="button" onClick={() => void suggestions.refetch()} disabled={suggestions.isFetching} className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-sky-300 px-3 py-1.5 text-xs font-semibold text-sky-800 disabled:opacity-50 dark:border-sky-700 dark:text-sky-200"><RefreshCw aria-hidden="true" size={13}/>{t("refresh")}</button>
+            <button type="button" aria-expanded="true" aria-controls="link-suggestions-results" onClick={() => setExpanded(false)} className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-white/70 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-white/15 dark:text-slate-200 dark:hover:bg-white/5">{t("collapseLinkSuggestions")}<ChevronUp aria-hidden="true" size={14}/></button>
+          </div>}
       </div>
-      {!expanded ? null : suggestions.isLoading ? <p className="mt-3 text-xs text-slate-500">{t("loading")}</p>
-        : suggestions.isError ? <p role="alert" className="mt-3 text-xs text-rose-600">{t("linkSuggestionsError")}</p>
-        : !suggestions.data?.groups?.length ? <p className="mt-3 text-xs text-slate-600 dark:text-slate-300">{t("linkSuggestionsEmpty")}</p>
-        : <div className="mt-3 grid gap-2 lg:grid-cols-2">
+      <div id="link-suggestions-results" hidden={!expanded} className="mt-3 border-t border-sky-200 pt-3 dark:border-sky-800">
+        <p className="mb-3 text-xs text-slate-600 dark:text-slate-300">{t("linkSuggestionsHelp")}</p>
+        {suggestions.isLoading ? <p className="text-xs text-slate-500">{t("loading")}</p>
+        : suggestions.isError ? <p role="alert" className="text-xs text-rose-600">{t("linkSuggestionsError")}</p>
+        : !suggestions.data?.groups?.length ? <p className="text-xs text-slate-600 dark:text-slate-300">{t("linkSuggestionsEmpty")}</p>
+        : <div className="grid gap-2 lg:grid-cols-2">
           {suggestions.data.groups.map((suggestion) => <article key={suggestion.key} className="rounded-lg border border-slate-200 bg-white p-3 dark:border-white/10 dark:bg-[#181a1d]">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div><p className="text-sm font-semibold">{suggestion.parcels[0]?.customerName}</p><p className="text-xs text-slate-500">{suggestion.normalizedPhone} · {suggestion.shopName} · {t("linkSuggestionParcelCount", { count: suggestion.parcels.length })}</p></div>
@@ -92,9 +103,10 @@ export function LinkSuggestionsPanel({ enabled, riders }: { enabled: boolean; ri
             </div>
           </article>)}
         </div>}
-      {expanded && (suggestions.data?.omittedCandidates ?? 0) > 0 && <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">{t("linkSuggestionsOmitted", { count: suggestions.data!.omittedCandidates })}</p>}
-      {expanded && (suggestions.data?.omittedGroups ?? 0) > 0 && <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">{t("linkSuggestionsOmittedGroups", { count: suggestions.data!.omittedGroups })}</p>}
-      {expanded && (suggestions.data?.unscannedParcelCount ?? 0) > 0 && <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">{t("linkSuggestionsUnscanned", { count: suggestions.data!.unscannedParcelCount })}</p>}
+        {(suggestions.data?.omittedCandidates ?? 0) > 0 && <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">{t("linkSuggestionsOmitted", { count: suggestions.data!.omittedCandidates })}</p>}
+        {(suggestions.data?.omittedGroups ?? 0) > 0 && <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">{t("linkSuggestionsOmittedGroups", { count: suggestions.data!.omittedGroups })}</p>}
+        {(suggestions.data?.unscannedParcelCount ?? 0) > 0 && <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">{t("linkSuggestionsUnscanned", { count: suggestions.data!.unscannedParcelCount })}</p>}
+      </div>
     </section>
     {review && <ModalPortal><div className="fixed inset-0 z-[100] grid place-items-center overflow-y-auto bg-black/55 p-4">
       <form role="dialog" aria-modal="true" aria-label={t("reviewLinkSuggestion")} onSubmit={(event) => { event.preventDefault(); if (selectedIds.length >= 2 && addressesChecked && riderId && reason.trim().length >= 3) link.mutate(); }} className="my-6 w-full max-w-2xl rounded-2xl bg-white p-5 shadow-2xl dark:bg-[#181a1d]">

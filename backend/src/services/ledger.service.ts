@@ -174,11 +174,11 @@ export function buildPartialReturnAdjustmentLines(amount: number) {
   return buildReturnDeductionLines(amount);
 }
 
-export function buildPartialReturnCollectionLines(actualCodCollected: number, wallet: LedgerWallet) {
+export function buildPartialReturnCollectionLines(actualCodCollected: number) {
   assertAmount(actualCodCollected, "actualCodCollected");
   if (actualCodCollected === 0) return [];
   const lines = [
-    { account: walletAccount(wallet), debit: actualCodCollected, credit: 0 },
+    { account: "RIDER_RECEIVABLE", debit: actualCodCollected, credit: 0 },
     { account: "CUSTOMER_COD_RECEIVABLE", debit: 0, credit: actualCodCollected },
   ];
   assertBalancedLines(lines);
@@ -186,74 +186,9 @@ export function buildPartialReturnCollectionLines(actualCodCollected: number, wa
 }
 
 export async function postDeliveryCollection(input: { parcelId: string; businessDate: string; wallet: LedgerWallet; collectedCod: number; collectedDeliveryFee: number }, actor: LedgerActor) {
-  const parcel = await parcelForActor(input.parcelId, actor);
-  const parcelHubId = parcel.batch.hubId!;
-  if (parcel.status !== "DELIVERED") throw new ApiError(409, "PARCEL_NOT_DELIVERED", "Collections can only be posted for delivered parcels");
-  const group = parcel.linkGroupId ? await prisma.parcelLinkGroup.findUnique({ where: { id: parcel.linkGroupId }, include: { parcels: true } }) : null;
-  if (group && group.parcels.some((linkedParcel) => linkedParcel.status !== "DELIVERED")) throw new ApiError(409, "LINKED_GROUP_NOT_DELIVERED", "Every parcel in the linked group must be delivered before collection");
-  const maximumCod = group ? group.parcels.reduce((sum, linkedParcel) => sum + linkedParcel.codAmount, 0) : parcel.codAmount;
-  const maximumFee = group ? group.totalDeliveryFee : (parcel.deliveryFee ?? 0);
-  const advanceAmount = group ? group.parcels.reduce((sum, linkedParcel) => sum + linkedParcel.advanceAmount, 0) : parcel.advanceAmount;
-  if (input.collectedCod > maximumCod || input.collectedDeliveryFee > maximumFee) throw new ApiError(400, "COLLECTION_EXCEEDS_PARCEL", "Collected amounts cannot exceed the parcel or linked-group totals");
-  const date = businessDay(input.businessDate);
-  const collection = buildDeliveryCollectionLines({ ...input, advanceAmount });
-  const sourceType = group ? "LINKED_DELIVERY_COLLECTION" : "DELIVERY_COLLECTION";
-  const baseSourceId = group?.id ?? parcel.id;
-
-  return prisma.$transaction(async (tx) => {
-    await assertCashbookOpen(tx, date, parcelHubId);
-    const collectionSourceId = await nextVersionedJournalSourceId(tx, sourceType, baseSourceId);
-    if (!collectionSourceId) throw new ApiError(409, "COLLECTION_EXISTS", "A delivery collection already exists for this parcel");
-    const entry = await tx.journalEntry.create({
-      data: {
-        sourceType,
-        sourceId: collectionSourceId,
-        hubId: parcelHubId,
-        businessDate: date,
-        description: group ? `Linked delivery collection for ${group.id}` : `Delivery collection for ${parcel.trackingNumber}`,
-      },
-    });
-    await createLines(tx, entry.id, collection.lines);
-    let commissionEntry = null;
-    // Linked commission is posted at final DELIVERED in updateStatus; only create here when none is live.
-    if (group) {
-      const commissionRateBps = resolveCommissionRateBps(parcel.rider);
-      const commission = Math.round(group.totalDeliveryFee * commissionRateBps / 10000);
-      if (commission > 0) {
-        const commissionSourceId = await nextVersionedJournalSourceId(tx, "LINKED_RIDER_COMMISSION", group.id);
-        if (commissionSourceId) {
-          commissionEntry = await tx.journalEntry.create({
-            data: {
-              sourceType: "LINKED_RIDER_COMMISSION",
-              sourceId: commissionSourceId,
-              hubId: parcelHubId,
-              businessDate: date,
-              description: `Linked rider commission for ${group.id}`,
-              lines: { create: [{ account: "RIDER_COMMISSION_EXPENSE", debit: commission, credit: 0 }, { account: "RIDER_COMMISSION_PAYABLE", debit: 0, credit: commission }] },
-            },
-          });
-        }
-      }
-    }
-    let shortfallEntry = null;
-    if (collection.shortfall > 0) {
-      const shortfallType = group ? "LINKED_OS_SHORTFALL" : "OS_SHORTFALL";
-      const shortfallSourceId = await nextVersionedJournalSourceId(tx, shortfallType, baseSourceId);
-      if (shortfallSourceId) {
-        shortfallEntry = await tx.journalEntry.create({
-          data: {
-            sourceType: shortfallType,
-            sourceId: shortfallSourceId,
-            hubId: parcelHubId,
-            businessDate: date,
-            description: `OS shortfall for ${group ? `linked group ${group.id}` : parcel.trackingNumber}`,
-            lines: { create: [{ account: "OS_SHORTFALL_RECEIVABLE", debit: collection.shortfall, credit: 0 }, { account: "OS_ADVANCE_RECEIVABLE", debit: 0, credit: collection.shortfall }] },
-          },
-        });
-      }
-    }
-    return { entry, commissionEntry, shortfallEntry, ...collection };
-  });
+  void input;
+  void actor;
+  throw new ApiError(409, "RIDER_SETTLEMENT_REQUIRED", "Confirm rider cash handovers through the rider settlement workflow");
 }
 
 export async function postReturnDeduction(input: { parcelId: string; businessDate: string; amount?: number }, actor: LedgerActor) {

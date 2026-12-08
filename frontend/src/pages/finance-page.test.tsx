@@ -656,8 +656,8 @@ describe("FinancePage",()=>{
   it("records OS money only through the OS account payment workflow", async () => {
     apiMock.mockImplementation((path:string,init?:RequestInit)=>{
       if(path==="/finance/os-accounts")return Promise.resolve({data:{shops:[{
-        shop:{id:"shop-1",name:"SNMD"},hubId:"hub-1",originalCod:30000,advancesPaid:10000,paymentsPaid:0,returnedCod:0,outstanding:20000,creditAvailable:0,
-        batches:[{batchId:"batch-1",label:"Finalized batch",pickupDate:"2026-09-10",hubId:"hub-1",originalCod:30000,advancePaid:10000,paymentPaid:0,returnedCod:0,creditAvailable:0,outstanding:20000}],
+        shop:{id:"shop-1",name:"SNMD"},hubId:"hub-1",originalCod:30000,advancesPaid:10000,paymentsPaid:0,returnedCod:0,paidToOsCredit:0,outstanding:20000,creditAvailable:0,accountBalance:20000,
+        batches:[{batchId:"batch-1",label:"Finalized batch",pickupDate:"2026-09-10",hubId:"hub-1",originalCod:30000,advancePaid:10000,paymentPaid:0,returnedCod:0,paidToOsCredit:0,creditAvailable:0,outstanding:20000}],
       }]}});
       if(path==="/finance/os-payments"&&init)return Promise.resolve({data:{id:"payment-1"}});
       if(path.startsWith("/finance/rider-outstanding")||path.startsWith("/finance/os-settlements")||path.startsWith("/finance/os-pending-returns"))return Promise.resolve({data:path.startsWith("/finance/os-pending-returns")?emptyPendingReturns:[]});

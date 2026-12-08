@@ -167,7 +167,9 @@ describe("linked parcel replacement and financial unlink", () => {
       status: "DELIVERED", collectionMode: "PAID_BY_OS", paidToOsIncludeDeliveryFee: false,
     });
     expect(paidToOs.status).toBe(200);
-    expect(await prisma.osReturnCredit.findUnique({ where: { parcelId: mixedIds[0] } })).toMatchObject({ codAmount: 10_000, feeAmount: 0, amount: 10_000, kind: "PAID_TO_OS" });
+    expect(paidToOs.body.data).toMatchObject({ status: "DELIVERED", collectionMode: "PAID_BY_OS", paidToOsFeeIncluded: false });
+    expect(await prisma.osReturnCredit.findUnique({ where: { parcelId: mixedIds[0] } })).toBeNull();
+    expect(await prisma.journalEntry.findUnique({ where: { sourceType_sourceId: { sourceType: "OS_PAID_TO_OS_CREDIT", sourceId: mixedIds[0] } } })).toBeNull();
     expect(await prisma.riderReceivableRecognition.count({ where: { sourceType: "LINKED_RIDER_RECEIVABLE_COD", sourceId: { startsWith: mixedIds[0] } } })).toBe(0);
 
     for (const parcelId of mixedIds.slice(1)) {
@@ -183,6 +185,32 @@ describe("linked parcel replacement and financial unlink", () => {
     const feeRecognition = await prisma.riderReceivableRecognition.findFirstOrThrow({ where: { sourceType: "LINKED_RIDER_RECEIVABLE_FEE", sourceId: { startsWith: groupId } } });
     expect(feeRecognition).toMatchObject({ codAmount: 0, deliveryFee: 5_000, commissionAmount: 2_000, receivableAmount: 3_000 });
     expect(await prisma.journalEntry.count({ where: { sourceType: "LINKED_RIDER_COMMISSION", sourceId: { startsWith: groupId } } })).toBe(1);
+
+    const confirmationPath = `/api/v1/operations/parcels/${mixedIds[0]}/paid-to-os/confirm`;
+    const confirmationBody = { businessDate: "2036-01-02", idempotencyKey: `linked-paid-to-os-${suffix}` };
+    const confirmation = await request(app).post(confirmationPath).set("Authorization", `Bearer ${financeToken()}`).send(confirmationBody);
+    expect(confirmation.status).toBe(200);
+    expect(confirmation.body.data).toMatchObject({ amount: 10_000, codAmount: 10_000, feeAmount: 0, status: "CONFIRMED", alreadyConfirmed: false });
+    const paidToOsCredit = await prisma.osReturnCredit.findUnique({ where: { parcelId: mixedIds[0] } });
+    expect(paidToOsCredit).toMatchObject({
+      batchId, shopId, hubId, codAmount: 10_000, feeAmount: 0, amount: 10_000, kind: "PAID_TO_OS", status: "POSTED",
+    });
+    const paidToOsJournal = await prisma.journalEntry.findUnique({
+      where: { sourceType_sourceId: { sourceType: "OS_PAID_TO_OS_CREDIT", sourceId: mixedIds[0] } },
+      include: { lines: true },
+    });
+    expect(paidToOsJournal?.lines).toEqual(expect.arrayContaining([
+      expect.objectContaining({ account: "OS_COD_PAYABLE", debit: 10_000, credit: 0 }),
+      expect.objectContaining({ account: "OS_BATCH_COD_CLEARING", debit: 0, credit: 10_000 }),
+    ]));
+    expect(paidToOsJournal?.lines.some((line) => line.account === "DELIVERY_FEE_REVENUE")).toBe(false);
+    expect(paidToOsJournal?.lines.some((line) => line.account.startsWith("WALLET_"))).toBe(false);
+
+    const repeatedConfirmation = await request(app).post(confirmationPath).set("Authorization", `Bearer ${financeToken()}`).send(confirmationBody);
+    expect(repeatedConfirmation.status).toBe(200);
+    expect(repeatedConfirmation.body.data).toMatchObject({ creditId: paidToOsCredit?.id, alreadyConfirmed: true });
+    expect(await prisma.osReturnCredit.count({ where: { parcelId: mixedIds[0] } })).toBe(1);
+    expect(await prisma.journalEntry.count({ where: { sourceType: "OS_PAID_TO_OS_CREDIT", sourceId: mixedIds[0] } })).toBe(1);
   });
 
   test("reclassifies one already-delivered linked parcel to paid to OS without duplicating the shared fee", async () => {
@@ -212,9 +240,8 @@ describe("linked parcel replacement and financial unlink", () => {
     const corrected = await request(app).post(`/api/v1/parcels/${correctedParcelId}/status`).set("Authorization", `Bearer ${token()}`).send(requestBody);
     expect(corrected.status).toBe(200);
     expect(corrected.body.data).toMatchObject({ status: "DELIVERED", collectionMode: "PAID_BY_OS", paidToOsFeeIncluded: false });
-    expect(await prisma.osReturnCredit.findUnique({ where: { parcelId: correctedParcelId } })).toMatchObject({
-      codAmount: originalRecognition.codAmount, feeAmount: 0, amount: originalRecognition.codAmount, kind: "PAID_TO_OS",
-    });
+    expect(await prisma.osReturnCredit.findUnique({ where: { parcelId: correctedParcelId } })).toBeNull();
+    expect(await prisma.journalEntry.findUnique({ where: { sourceType_sourceId: { sourceType: "OS_PAID_TO_OS_CREDIT", sourceId: correctedParcelId } } })).toBeNull();
     expect(await prisma.journalEntry.count({ where: { sourceType: "LEDGER_REVERSAL", sourceId: originalJournal.id } })).toBe(1);
     expect(await prisma.riderReceivableRecognition.findUnique({
       where: { sourceType_sourceId: { sourceType: "RIDER_RECEIVABLE_CORRECTION", sourceId: `${originalJournal.id}:paid-to-os` } },
@@ -223,10 +250,36 @@ describe("linked parcel replacement and financial unlink", () => {
     expect(await prisma.riderReceivableRecognition.count({ where: { sourceType: "LINKED_RIDER_RECEIVABLE_FEE", sourceId: { startsWith: groupId } } })).toBe(1);
     expect(await prisma.deliveryWay.count({ where: { parcelId: correctedParcelId } })).toBe(1);
 
+    const confirmationPath = `/api/v1/operations/parcels/${correctedParcelId}/paid-to-os/confirm`;
+    const confirmationBody = { businessDate: "2036-01-02", idempotencyKey: `linked-paid-to-os-correction-${suffix}` };
+    const confirmation = await request(app).post(confirmationPath).set("Authorization", `Bearer ${financeToken()}`).send(confirmationBody);
+    expect(confirmation.status).toBe(200);
+    expect(confirmation.body.data).toMatchObject({
+      amount: originalRecognition.codAmount, codAmount: originalRecognition.codAmount, feeAmount: 0, status: "CONFIRMED", alreadyConfirmed: false,
+    });
+    const paidToOsCredit = await prisma.osReturnCredit.findUnique({ where: { parcelId: correctedParcelId } });
+    expect(paidToOsCredit).toMatchObject({
+      batchId, shopId, hubId, codAmount: originalRecognition.codAmount, feeAmount: 0, amount: originalRecognition.codAmount, kind: "PAID_TO_OS", status: "POSTED",
+    });
+    const paidToOsJournal = await prisma.journalEntry.findUnique({
+      where: { sourceType_sourceId: { sourceType: "OS_PAID_TO_OS_CREDIT", sourceId: correctedParcelId } },
+      include: { lines: true },
+    });
+    expect(paidToOsJournal?.lines).toEqual(expect.arrayContaining([
+      expect.objectContaining({ account: "OS_COD_PAYABLE", debit: originalRecognition.codAmount, credit: 0 }),
+      expect.objectContaining({ account: "OS_BATCH_COD_CLEARING", debit: 0, credit: originalRecognition.codAmount }),
+    ]));
+    expect(paidToOsJournal?.lines.some((line) => line.account === "DELIVERY_FEE_REVENUE")).toBe(false);
+
+    const repeatedConfirmation = await request(app).post(confirmationPath).set("Authorization", `Bearer ${financeToken()}`).send(confirmationBody);
+    expect(repeatedConfirmation.status).toBe(200);
+    expect(repeatedConfirmation.body.data).toMatchObject({ creditId: paidToOsCredit?.id, alreadyConfirmed: true });
+
     const replay = await request(app).post(`/api/v1/parcels/${correctedParcelId}/status`).set("Authorization", `Bearer ${token()}`).send(requestBody);
     expect(replay.status).toBe(200);
     expect(await prisma.osReturnCredit.count({ where: { parcelId: correctedParcelId } })).toBe(1);
     expect(await prisma.riderReceivableRecognition.count({ where: { sourceType: "RIDER_RECEIVABLE_CORRECTION", sourceId: `${originalJournal.id}:paid-to-os` } })).toBe(1);
     expect(await prisma.journalEntry.count({ where: { sourceType: "LINKED_RIDER_COMMISSION", sourceId: { startsWith: groupId } } })).toBe(1);
+    expect(await prisma.journalEntry.count({ where: { sourceType: "OS_PAID_TO_OS_CREDIT", sourceId: correctedParcelId } })).toBe(1);
   });
 });

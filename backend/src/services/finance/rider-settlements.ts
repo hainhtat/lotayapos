@@ -113,13 +113,10 @@ async function settlementWork(
         },
       },
     }),
-    db.riderReceivableRecognition.findMany({
-      where: {
+    activeRiderReceivableRecognitions(db, {
         riderId,
         businessDate: date,
         sourceType: { not: "RIDER_SALARY_DEDUCTION" },
-      },
-      select: { codAmount: true, deliveryFee: true, commissionAmount: true },
     }),
   ]);
   const commissionRateBps = resolveCommissionRateBps(rider);
@@ -155,13 +152,67 @@ async function settlementWork(
 async function riderReceivablePosition(riderId: string, date: Date, db: Prisma.TransactionClient | typeof prisma = prisma) {
   const throughDate = new Date(date);
   throughDate.setUTCDate(throughDate.getUTCDate() + 1);
-  const [recognized, receipts] = await Promise.all([
-    db.riderReceivableRecognition.aggregate({ where: { riderId, businessDate: { lt: throughDate } }, _sum: { receivableAmount: true } }),
-    db.settlementLine.aggregate({ where: { settlement: { riderId, businessDate: { lt: throughDate } } }, _sum: { amount: true } }),
+  const [recognitions, receipts] = await Promise.all([
+    activeRiderReceivableRecognitions(db, { riderId, businessDate: { lt: throughDate } }),
+    activeRiderSettlements(db, { riderId, businessDate: { lt: throughDate } }),
   ]);
-  const recognizedAmount = recognized._sum.receivableAmount ?? 0;
-  const paidAmount = receipts._sum.amount ?? 0;
+  const recognizedAmount = recognitions.reduce((sum, row) => sum + row.receivableAmount, 0);
+  const paidAmount = receipts.reduce((sum, receipt) => sum + receipt.lines.reduce((lineSum, line) => lineSum + line.amount, 0), 0);
   return { recognizedAmount, paidAmount, outstandingAmount: Math.max(0, recognizedAmount - paidAmount) };
+}
+
+async function activeRiderReceivableRecognitions(
+  db: Prisma.TransactionClient | typeof prisma,
+  where: Prisma.RiderReceivableRecognitionWhereInput,
+) {
+  const rows = await db.riderReceivableRecognition.findMany({ where });
+  const journalRows = rows.filter((row) => !["RIDER_SALARY_DEDUCTION", "RIDER_RECEIVABLE_CORRECTION"].includes(row.sourceType));
+  const sourceTypes = [...new Set(journalRows.map((row) => row.sourceType))];
+  const sourceIds = [...new Set(journalRows.map((row) => row.sourceId))];
+  const entries = sourceTypes.length && sourceIds.length
+    ? await db.journalEntry.findMany({
+        where: { sourceType: { in: sourceTypes }, sourceId: { in: sourceIds } },
+        select: { id: true, sourceType: true, sourceId: true },
+      })
+    : [];
+  const entryBySource = new Map(entries.filter((entry) => entry.sourceId).map((entry) => [`${entry.sourceType}\0${entry.sourceId}`, entry]));
+  const reversals = entries.length
+    ? await db.journalEntry.findMany({
+        where: { sourceType: "LEDGER_REVERSAL", sourceId: { in: entries.map((entry) => entry.id) } },
+        select: { sourceId: true },
+      })
+    : [];
+  const reversedEntryIds = new Set(reversals.map((entry) => entry.sourceId));
+  return rows.filter((row) => {
+    if (["RIDER_SALARY_DEDUCTION", "RIDER_RECEIVABLE_CORRECTION"].includes(row.sourceType)) return true;
+    const entry = entryBySource.get(`${row.sourceType}\0${row.sourceId}`);
+    // Keep legacy projection-only rows visible unless their financial journal
+    // exists and has been reversed. New recognition rows are atomic with journals.
+    return !entry || !reversedEntryIds.has(entry.id);
+  });
+}
+
+async function activeRiderSettlements(
+  db: Prisma.TransactionClient | typeof prisma,
+  where: Prisma.SettlementWhereInput,
+) {
+  const rows = await db.settlement.findMany({ where, include: { lines: true }, orderBy: { createdAt: "asc" } });
+  if (!rows.length) return rows;
+  const entries = await db.journalEntry.findMany({
+    where: { sourceType: "RIDER_SETTLEMENT", sourceId: { in: rows.map((row) => row.id) } },
+    select: { id: true, sourceId: true },
+  });
+  if (!entries.length) return rows;
+  const reversals = await db.journalEntry.findMany({
+    where: { sourceType: "LEDGER_REVERSAL", sourceId: { in: entries.map((entry) => entry.id) } },
+    select: { sourceId: true },
+  });
+  const reversedEntryIds = new Set(reversals.map((entry) => entry.sourceId));
+  const journalIdBySettlement = new Map(entries.map((entry) => [entry.sourceId, entry.id]));
+  return rows.filter((row) => {
+    const journalId = journalIdBySettlement.get(row.id);
+    return !journalId || !reversedEntryIds.has(journalId);
+  });
 }
 
 export function combineRiderOutstandingAggregates(
@@ -192,19 +243,18 @@ export async function summarizeRiderOutstandingThroughDate(date: Date, hubId?: s
       where: { ...(hubId ? { hubId } : {}), user: { active: true } },
       select: { id: true },
     }),
-    prisma.riderReceivableRecognition.groupBy({
-      by: ["riderId"],
-      where: { ...(hubId ? { hubId } : {}), businessDate: { lt: throughDate }, rider: { user: { active: true } } },
-      _sum: { receivableAmount: true },
-    }),
-    prisma.settlement.groupBy({
-      by: ["riderId"],
-      where: { businessDate: { lt: throughDate }, rider: { ...(hubId ? { hubId } : {}), user: { active: true } } },
-      _max: { actualAmount: true },
-    }),
+    activeRiderReceivableRecognitions(prisma, { ...(hubId ? { hubId } : {}), businessDate: { lt: throughDate }, rider: { user: { active: true } } }),
+    activeRiderSettlements(prisma, { businessDate: { lt: throughDate }, rider: { ...(hubId ? { hubId } : {}), user: { active: true } } }),
   ]);
-  const paid = receipts.map((receipt) => ({ riderId: receipt.riderId, _sum: { actualAmount: receipt._max.actualAmount } }));
-  return combineRiderOutstandingAggregates(riders.map((rider) => rider.id), recognized, paid);
+  const recognizedByRider = new Map<string, number>();
+  for (const row of recognized) recognizedByRider.set(row.riderId, (recognizedByRider.get(row.riderId) ?? 0) + row.receivableAmount);
+  const paidByRider = new Map<string, number>();
+  for (const receipt of receipts) paidByRider.set(receipt.riderId, (paidByRider.get(receipt.riderId) ?? 0) + receipt.lines.reduce((sum, line) => sum + line.amount, 0));
+  return combineRiderOutstandingAggregates(
+    riders.map((rider) => rider.id),
+    [...recognizedByRider].map(([riderId, amount]) => ({ riderId, _sum: { receivableAmount: amount } })),
+    [...paidByRider].map(([riderId, amount]) => ({ riderId, _sum: { actualAmount: amount } })),
+  );
 }
 
 export async function previewRiderSettlement(
@@ -213,7 +263,7 @@ export async function previewRiderSettlement(
 ) {
   const rider = await resolveSettlementRider(actor, input.riderId);
   const date = businessDay(input.businessDate);
-  const [work, declaration, receipts, position] = await Promise.all([
+  const [work, declaration, receipts, activeReceipts, position] = await Promise.all([
     settlementWork(rider.id, date),
     prisma.riderSettlementDeclaration.findUnique({
       where: {
@@ -221,6 +271,7 @@ export async function previewRiderSettlement(
       },
     }),
     prisma.settlement.findMany({ where: { riderId: rider.id, businessDate: date }, include: { lines: true }, orderBy: { createdAt: "asc" } }),
+    activeRiderSettlements(prisma, { riderId: rider.id, businessDate: date }),
     riderReceivablePosition(rider.id, date),
   ]);
   return {
@@ -228,7 +279,7 @@ export async function previewRiderSettlement(
     businessDate: date,
     ...work,
     declaration,
-    settlement: receipts.at(-1) ?? null,
+    settlement: activeReceipts.at(-1) ?? null,
     receipts,
     paidAmount: position.paidAmount,
     recognizedAmount: position.recognizedAmount,
@@ -264,11 +315,11 @@ export async function listRiderOutstanding(
       where: { riderId: { in: riderIds }, status: "DELIVERED", statusHistory: { some: { toStatus: "DELIVERED", createdAt: { gte: date, lt: nextDate } } } },
       include: { ways: { orderBy: [{ completedAt: "desc" }, { startedAt: "desc" }] }, linkGroup: { include: { parcels: { select: { id: true, status: true } } } } },
     }),
-    prisma.riderReceivableRecognition.findMany({ where: { riderId: { in: riderIds }, businessDate: date, sourceType: { not: "RIDER_SALARY_DEDUCTION" } }, select: { riderId: true, codAmount: true, deliveryFee: true, commissionAmount: true } }),
+    activeRiderReceivableRecognitions(prisma, { riderId: { in: riderIds }, businessDate: date, sourceType: { not: "RIDER_SALARY_DEDUCTION" } }),
     prisma.riderSettlementDeclaration.findMany({ where: { riderId: { in: riderIds }, businessDate: date } }),
     prisma.settlement.findMany({ where: { riderId: { in: riderIds }, businessDate: date }, include: { lines: true }, orderBy: { createdAt: "asc" } }),
-    prisma.riderReceivableRecognition.groupBy({ by: ["riderId"], where: { riderId: { in: riderIds }, businessDate: { lt: nextDate } }, _sum: { receivableAmount: true } }),
-    prisma.settlement.groupBy({ by: ["riderId"], where: { riderId: { in: riderIds }, businessDate: { lt: nextDate } }, _max: { actualAmount: true } }),
+    activeRiderReceivableRecognitions(prisma, { riderId: { in: riderIds }, businessDate: { lt: nextDate } }),
+    activeRiderSettlements(prisma, { riderId: { in: riderIds }, businessDate: { lt: nextDate } }),
   ]);
   const parcelsByRider = new Map<string, typeof parcels>();
   for (const parcel of parcels) {
@@ -289,8 +340,18 @@ export async function listRiderOutstanding(
     rows.push(receipt);
     receiptsByRider.set(receipt.riderId, rows);
   }
-  const recognizedByRider = new Map(cumulativeRecognitions.map((row) => [row.riderId, row._sum.receivableAmount ?? 0]));
-  const paidByRider = new Map(cumulativeReceipts.map((receipt) => [receipt.riderId, receipt._max.actualAmount ?? 0]));
+  const activeReceiptsByRider = new Map<string, typeof cumulativeReceipts>();
+  for (const receipt of cumulativeReceipts.filter((row) => row.businessDate.getTime() === date.getTime())) {
+    const rows = activeReceiptsByRider.get(receipt.riderId) ?? [];
+    rows.push(receipt);
+    activeReceiptsByRider.set(receipt.riderId, rows);
+  }
+  const recognizedByRider = new Map<string, number>();
+  for (const row of cumulativeRecognitions) recognizedByRider.set(row.riderId, (recognizedByRider.get(row.riderId) ?? 0) + row.receivableAmount);
+  const paidByRider = new Map<string, number>();
+  for (const receipt of cumulativeReceipts) {
+    paidByRider.set(receipt.riderId, (paidByRider.get(receipt.riderId) ?? 0) + receipt.lines.reduce((sum, line) => sum + line.amount, 0));
+  }
   return riders.map((rider) => {
       const riderParcels = parcelsByRider.get(rider.id) ?? [];
       const totals = calculateRecognitionTotals(recognitionsByRider.get(rider.id) ?? []);
@@ -309,7 +370,7 @@ export async function listRiderOutstanding(
       const recognizedAmount = recognizedByRider.get(rider.id) ?? 0;
       const paidAmount = paidByRider.get(rider.id) ?? 0;
       const position = { recognizedAmount, paidAmount, outstandingAmount: Math.max(0, recognizedAmount - paidAmount) };
-      const settlement = receipts.at(-1) ?? null;
+      const settlement = activeReceiptsByRider.get(rider.id)?.at(-1) ?? null;
       return {
         rider: {
           id: rider.id,

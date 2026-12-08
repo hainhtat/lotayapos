@@ -13,7 +13,7 @@ const OPS_CORRECTION_NOTE = "Ops correction";
 const OPS_REASSIGN_REASON = "Ops inline reassignment";
 
 export function useDispatchCommands(state: ReturnType<typeof useDispatchState>) {
-  const { t, queryClient, canPaidToOsHandover, selected, setSelected, linkRiderId, setLinkRiderId, setLinkOpen, linkReason, setLinkReason, unlinkingGroupId, setUnlinkingGroupId, unlinkReason, setUnlinkReason, bulkRiderId, setBulkRiderId, bulkStatus, setBulkStatus, bulkReasonCode, setBulkReasonCode, bulkOverrideNote, setBulkOverrideNote, manifestOpen, setManifestOpen, manifestRiderIds, manifestStatuses, manifestDatePreset, manifestDateFrom, manifestDateTo, partial, setPartial, setDeliveryChoice, paidToOs, setPaidToOs, setBulkDeliveryChoice, setBulkPaidToOs, includeDeliveryFee, setIncludeDeliveryFee, editing, setEditing, editForm, correctingRider, setCorrectingRider, correctRiderId, setCorrectRiderId, correctReason, setCorrectReason, setReasonPrompt, actualCod, setActualCod, collectionWallet, setCollectionWallet, reasonCode, setReasonCode, reasonNote, setReasonNote, setMessage, setRescheduleOpen, rescheduleDate, rescheduleReason, setReturnOpen, returnListOpen, includePaidToOsHandover, paidToOsDateFrom, paidToOsDateTo, paidToOsShopId, paidToOsRiderId, setFailedDecision, failedDecisionReason, setFailedDecisionReason, returnDate, returnRequest, visible } = state;
+  const { t, queryClient, canPaidToOsHandover, selected, setSelected, linkRiderId, setLinkRiderId, setLinkOpen, linkReason, setLinkReason, unlinkingGroupId, setUnlinkingGroupId, unlinkReason, setUnlinkReason, bulkRiderId, setBulkRiderId, bulkStatus, setBulkStatus, bulkReasonCode, setBulkReasonCode, bulkOverrideNote, setBulkOverrideNote, manifestOpen, setManifestOpen, manifestRiderIds, manifestStatuses, manifestDatePreset, manifestDateFrom, manifestDateTo, partial, setPartial, setDeliveryChoice, paidToOs, setPaidToOs, setBulkDeliveryChoice, setBulkPaidToOs, includeDeliveryFee, setIncludeDeliveryFee, editing, setEditing, editForm, correctingRider, setCorrectingRider, correctRiderId, setCorrectRiderId, correctReason, setCorrectReason, setReasonPrompt, actualCod, setActualCod, reasonCode, setReasonCode, reasonNote, setReasonNote, setMessage, setRescheduleOpen, rescheduleDate, rescheduleReason, setReturnOpen, returnListOpen, includePaidToOsHandover, paidToOsDateFrom, paidToOsDateTo, paidToOsShopId, paidToOsRiderId, setFailedDecision, failedDecisionReason, setFailedDecisionReason, returnDate, returnRequest, visible } = state;
   const invalidateParcels = async () => {
     await Promise.all(["parcels", "operations-batches", "overdue-unsent", "dashboard"].map(key => queryClient.invalidateQueries({ queryKey: [key] })));
   };
@@ -149,14 +149,12 @@ export function useDispatchCommands(state: ReturnType<typeof useDispatchState>) 
           status: "PARTIAL",
           reasonCode,
           actualCodCollected: Number(actualCod),
-          collectionWallet,
           ...(reasonNote.trim() ? { note: reasonNote.trim() } : {}),
         }),
       }),
     onSuccess: async () => {
       setPartial(null);
       setActualCod("");
-      setCollectionWallet("");
       setReasonCode("");
       setReasonNote("");
       setMessage(t("partialReturnSaved"));

@@ -74,6 +74,8 @@
   "merchant": "Merchant",
   "fee": "Fee",
   "riderFee": "Rider fee",
+  "paidToOs": "Paid to OS",
+  "riderPayable": "Rider payable",
   "total": "Total",
   "statusesSelected": "{{count}} statuses selected",
   "payment": "Payment",

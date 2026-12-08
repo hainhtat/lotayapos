@@ -13,7 +13,14 @@ export type ManifestPreviewParcel = {
   township?: string | null;
   zone?: string | null;
   codAmount: number;
+  actualCodCollected?: number | null;
   deliveryFee?: number | null;
+  collectionMode?: string | null;
+  paidToOsFeeIncluded?: boolean | null;
+  commissionAmount?: number | null;
+  linkGroup?: { id: string; totalDeliveryFee: number; parcelStatuses?: string[] } | null;
+  /** Final rider-payable total for the linked group; present on every group member. */
+  linkGroupTotal?: number | null;
   batchLabel?: string;
   shopName?: string;
   pickupDate?: string;
@@ -37,6 +44,11 @@ export type ManifestPreviewSummary = {
   totalCod: number;
   totalFees: number;
   totalAmount?: number;
+  riderCod?: number;
+  riderFees?: number;
+  paidToOs?: number;
+  commission?: number;
+  riderPayable?: number;
 };
 
 export type ManifestPreviewData = {
@@ -80,6 +92,12 @@ export function DeliveryStatusPanel({
     { key: "rejected", value: preview.summary.rejected },
     { key: "pendingReturn", value: preview.summary.pendingReturn },
   ];
+  const riderCod = preview.summary.riderCod ?? preview.summary.totalCod;
+  const riderFees = preview.summary.riderFees ?? preview.summary.totalFees;
+  const paidToOs = preview.summary.paidToOs ?? 0;
+  const commission = preview.summary.commission ?? 0;
+  const riderPayable = preview.summary.riderPayable ?? riderCod + riderFees - commission;
+  const displayedGroups = new Set<string>();
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-7">
@@ -91,10 +109,10 @@ export function DeliveryStatusPanel({
         ))}
       </div>
       <p className="text-sm text-slate-500">
-        {t("cod")}: {preview.summary.totalCod.toLocaleString()} MMK · {t("riderFee")}: {preview.summary.totalFees.toLocaleString()} MMK · {t("total")}: {(preview.summary.totalAmount ?? preview.summary.totalCod + preview.summary.totalFees).toLocaleString()} MMK
+        {t("cod")}: {riderCod.toLocaleString()} MMK · {t("riderFee")}: {riderFees.toLocaleString()} MMK · {t("paidToOs")}: -{paidToOs.toLocaleString()} MMK · {t("commission")}: -{commission.toLocaleString()} MMK · {t("riderPayable")}: {riderPayable.toLocaleString()} MMK
       </p>
       <div className="max-h-[28rem] overflow-auto rounded-xl border border-slate-200 dark:border-white/10">
-        <table className="w-full min-w-[860px] text-left text-sm">
+        <table className="w-full min-w-[1080px] text-left text-sm">
           <thead className="sticky top-0 bg-slate-50 text-xs uppercase text-slate-500 dark:bg-[#222529]">
             <tr>
               <th className="px-3 py-2">{t("rider")}</th>
@@ -104,25 +122,45 @@ export function DeliveryStatusPanel({
               <th className="px-3 py-2">{t("township")}</th>
               <th className="px-3 py-2">{t("status")}</th>
               <th className="px-3 py-2 text-right">{t("cod")}</th>
-              <th className="px-3 py-2 text-right">{t("fee")}</th>
-              <th className="px-3 py-2 text-right">{t("total")}</th>
+              <th className="px-3 py-2 text-right">{t("riderFee")}</th>
+              <th className="px-3 py-2 text-right">{t("paidToOs")}</th>
+              <th className="px-3 py-2 text-right">{t("commission")}</th>
+              <th className="px-3 py-2 text-right">{t("riderPayable")}</th>
             </tr>
           </thead>
           <tbody>
             {preview.sections.flatMap((section) =>
-              section.parcels.map((parcel) => (
-                <tr key={`${section.riderName}-${parcel.trackingNumber}`} className="border-t dark:border-white/10">
-                  <td className="px-3 py-2 font-semibold">{section.riderName}</td>
-                  <td className="px-3 py-2 font-bold">{parcel.id ? <ParcelDetailsButton id={parcel.id} trackingNumber={parcel.trackingNumber}/> : parcel.trackingNumber}</td>
-                  <td className="px-3 py-2">{parcel.orderId || "—"}</td>
-                  <td className="px-3 py-2">{parcel.customerName}</td>
-                  <td className="px-3 py-2">{parcel.township || "—"}</td>
-                  <td className="px-3 py-2">{t(manifestStatusLabelKey(parcel.status as ManifestStatusKey))}</td>
-                  <td className="px-3 py-2 text-right">{parcel.codAmount.toLocaleString()}</td>
-                  <td className="px-3 py-2 text-right">{(parcel.deliveryFee ?? 0).toLocaleString()}</td>
-                  <td className="px-3 py-2 text-right font-bold">{(parcel.codAmount + (parcel.deliveryFee ?? 0)).toLocaleString()}</td>
-                </tr>
-              )),
+              section.parcels.map((parcel) => {
+                const paidToOsParcel = parcel.collectionMode === "PAID_BY_OS";
+                const groupId = parcel.linkGroup?.id;
+                const firstLinked = !groupId || !displayedGroups.has(groupId);
+                if (groupId) displayedGroups.add(groupId);
+                const groupComplete = !parcel.linkGroup?.parcelStatuses || parcel.linkGroup.parcelStatuses.every((status) => status === "DELIVERED");
+                const fee = groupId ? (firstLinked && groupComplete ? parcel.linkGroup?.totalDeliveryFee ?? 0 : 0) : parcel.deliveryFee ?? 0;
+                const paidToOsAmount = paidToOsParcel ? parcel.codAmount + (parcel.paidToOsFeeIncluded ? fee : 0) : 0;
+                const parcelCod = parcel.status === "PARTIAL" ? parcel.actualCodCollected ?? 0 : parcel.codAmount;
+                const riderGross = (paidToOsParcel ? 0 : parcelCod) + (paidToOsParcel && parcel.paidToOsFeeIncluded ? 0 : fee);
+                const parcelPayable = riderGross - (parcel.commissionAmount ?? 0);
+                const riderPayable = groupId ? (firstLinked ? parcel.linkGroupTotal ?? parcelPayable : null) : parcelPayable;
+                return (
+                  <tr key={`${section.riderName}-${parcel.trackingNumber}`} className="border-t dark:border-white/10">
+                    <td className="px-3 py-2 font-semibold">{section.riderName}</td>
+                    <td className="px-3 py-2 font-bold">{parcel.id ? <ParcelDetailsButton id={parcel.id} trackingNumber={parcel.trackingNumber} /> : parcel.trackingNumber}</td>
+                    <td className="px-3 py-2">{parcel.orderId || "—"}</td>
+                    <td className="px-3 py-2">{parcel.customerName}</td>
+                    <td className="px-3 py-2">{parcel.township || "—"}</td>
+                    <td className="px-3 py-2">
+                      <span>{t(manifestStatusLabelKey(parcel.status as ManifestStatusKey))}</span>
+                      {paidToOsParcel && <span className="block text-xs font-semibold text-amber-700">{t("paidToOs")}</span>}
+                    </td>
+                    <td className="px-3 py-2 text-right">{paidToOsParcel ? "—" : parcelCod.toLocaleString()}</td>
+                    <td className="px-3 py-2 text-right">{groupId && !firstLinked ? "—" : paidToOsParcel && parcel.paidToOsFeeIncluded ? "—" : fee.toLocaleString()}</td>
+                    <td className="px-3 py-2 text-right text-amber-700">{paidToOsAmount ? `-${paidToOsAmount.toLocaleString()}` : "—"}</td>
+                    <td className="px-3 py-2 text-right text-amber-700">{parcel.commissionAmount ? `-${parcel.commissionAmount.toLocaleString()}` : "—"}</td>
+                    <td className={`px-3 py-2 text-right font-bold ${riderPayable != null && riderPayable < 0 ? "text-amber-700" : ""}`}>{riderPayable == null ? "—" : riderPayable.toLocaleString()}</td>
+                  </tr>
+                );
+              }),
             )}
           </tbody>
         </table>

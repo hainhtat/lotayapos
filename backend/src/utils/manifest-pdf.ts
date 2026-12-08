@@ -3,7 +3,7 @@ import { join } from "node:path";
 import fontkit from "@pdf-lib/fontkit";
 import type { Font as FontkitFont } from "@pdf-lib/fontkit";
 import { PDFDocument, PDFFont, RGB, StandardFonts, rgb } from "pdf-lib";
-import { groupManifestParcels, manifestFeeTotal, type LinkedManifestParcel } from "./manifest-presentation.js";
+import { groupManifestParcels, manifestFeeTotal, riderManifestMoney, type LinkedManifestParcel } from "./manifest-presentation.js";
 
 export type ManifestParcel = LinkedManifestParcel & {
   id?: string;
@@ -13,8 +13,13 @@ export type ManifestParcel = LinkedManifestParcel & {
   customerPhone: string | null;
   address: string;
   codAmount: number;
+  actualCodCollected?: number | null;
   deliveryFee?: number | null;
   paidToOsFeeIncluded?: boolean;
+  collectionMode?: string;
+  commissionAmount?: number;
+  /** Final rider-payable total for the whole linked group, shown only on its first row. */
+  linkGroupTotal?: number | null;
   zone: string | null;
   township: string | null;
   batchLabel?: string;
@@ -183,7 +188,9 @@ function totalsFor(parcels: ManifestParcel[], returnHandover = false) {
   const totalFees = returnHandover
     ? parcels.reduce((sum, parcel) => sum + (parcel.paidToOsFeeIncluded ? parcel.deliveryFee ?? 0 : 0), 0)
     : manifestFeeTotal(parcels);
-  return { totalCod, totalFees, totalAmount: totalCod + totalFees, count: parcels.length };
+  if (returnHandover) return { totalCod, totalFees, totalAmount: totalCod + totalFees, count: parcels.length, paidToOs: 0, commission: 0, riderPayable: totalCod + totalFees };
+  const riderMoney = riderManifestMoney(parcels);
+  return { totalCod: riderMoney.riderCod, totalFees: riderMoney.riderFees, totalAmount: riderMoney.riderCod + riderMoney.riderFees, count: parcels.length, ...riderMoney };
 }
 
 function normalizeSections(input: ManifestInput): ManifestSection[] {
@@ -410,27 +417,47 @@ function drawRiderSheetHeader(
   }
   ctx.y -= 16;
 
-  const cardW = (ctx.pageWidth - MARGIN_X * 2 - 18) / 4;
-  const cards = [
-    { label: "Orders", value: String(totals.count), color: BRAND.blue },
-    { label: "COD", value: money(totals.totalCod), color: BRAND.navy },
-    { label: "Fees", value: money(totals.totalFees), color: BRAND.green },
-    { label: "Total", value: money(totals.totalAmount), color: BRAND.accent },
-  ];
+  const cards = isOsHandoverDocument(documentTitle)
+    ? [
+        { label: "Orders", value: String(totals.count), color: BRAND.blue },
+        { label: "COD", value: money(totals.totalCod), color: BRAND.navy },
+        { label: "Fees", value: money(totals.totalFees), color: BRAND.green },
+        { label: "Total", value: money(totals.totalAmount), color: BRAND.accent },
+      ]
+    : [
+        { label: "Orders", value: String(totals.count), color: BRAND.blue },
+        { label: "Rider COD", value: money(totals.totalCod), color: BRAND.navy },
+        { label: "Rider fees", value: money(totals.totalFees), color: BRAND.green },
+        { label: "Paid to OS", value: `-${money(totals.paidToOs)}`, color: BRAND.warning },
+        { label: "Commission", value: `-${money(totals.commission)}`, color: BRAND.warning },
+        { label: "Rider payable", value: money(totals.riderPayable), color: BRAND.accent },
+      ];
+  const cardW = (ctx.pageWidth - MARGIN_X * 2 - (cards.length - 1) * 4) / cards.length;
   cards.forEach((card, index) => {
-    const x = MARGIN_X + index * (cardW + 6);
+    const x = MARGIN_X + index * (cardW + 4);
     drawRect(ctx, x, ctx.y - 34, cardW, 38, BRAND.soft, BRAND.line);
     drawRect(ctx, x, ctx.y - 34, 3, 38, card.color);
     drawText(ctx, card.label, x + 10, ctx.y - 10, 7, false, BRAND.muted);
-    drawText(ctx, fitManifestText(card.value, 16), x + 10, ctx.y - 26, 9, true, BRAND.navy);
+    drawText(ctx, fitManifestText(card.value, cards.length > 4 ? 11 : 16), x + 8, ctx.y - 26, cards.length > 4 ? 7 : 9, true, BRAND.navy);
   });
   ctx.y -= 48;
 }
 
-function drawTableHeader(ctx: PageContext, noteLabel?: string) {
+function drawTableHeader(ctx: PageContext, noteLabel?: string, returnHandover = false) {
   const h = 18;
   drawRect(ctx, MARGIN_X, ctx.y - h, ctx.tableRight - MARGIN_X, h, BRAND.softGray, BRAND.line);
-  ctx.cols.forEach((col) => drawText(ctx, col.key === "Note" && noteLabel ? noteLabel : col.key, col.x + 2, ctx.y - 12, 6, true, BRAND.slate));
+  ctx.cols.forEach((col) => {
+    const label = col.key === "Note" && noteLabel
+      ? noteLabel
+      : !returnHandover && col.key === "COD"
+        ? "Rider COD"
+        : !returnHandover && col.key === "Fee"
+          ? "Rider fee"
+          : !returnHandover && col.key === "Total"
+            ? "Rider payable"
+            : col.key;
+    drawText(ctx, label, col.x + 2, ctx.y - 12, 6, true, BRAND.slate);
+  });
   ctx.y -= h + 2;
 }
 
@@ -446,20 +473,28 @@ function startRiderPage(
   documentSubtitle?: string,
 ) {
   drawRiderSheetHeader(ctx, section, totals, generatedAt, statusesLabel, selectedRidersLabel, documentTitle, documentSubtitle);
-  drawTableHeader(ctx, noteLabel);
+  drawTableHeader(ctx, noteLabel, isOsHandoverDocument(documentTitle));
 }
 
 function drawParcelRow(ctx: PageContext, parcel: ManifestParcel, index: number, returnHandover = false, firstLinked = false, lastLinked = false) {
-  const fee = parcel.linkGroup && !returnHandover ? (firstLinked ? parcel.linkGroup.totalDeliveryFee : 0) : parcel.deliveryFee ?? 0;
+  const groupComplete = !parcel.linkGroup?.parcelStatuses || parcel.linkGroup.parcelStatuses.every((status) => status === "DELIVERED");
+  const fee = parcel.linkGroup && !returnHandover ? (firstLinked && groupComplete ? parcel.linkGroup.totalDeliveryFee : 0) : parcel.deliveryFee ?? 0;
   const includedFee = returnHandover && !parcel.paidToOsFeeIncluded ? 0 : fee;
-  const total = parcel.codAmount + includedFee;
+  const paidToOs = !returnHandover && parcel.collectionMode === "PAID_BY_OS";
+  const paidToOsAmount = paidToOs ? parcel.codAmount + (parcel.paidToOsFeeIncluded ? fee : 0) : 0;
+  const parcelCod = parcel.status === "PARTIAL" ? parcel.actualCodCollected ?? 0 : parcel.codAmount;
+  const riderGross = (paidToOs ? 0 : parcelCod) + (paidToOs && parcel.paidToOsFeeIncluded ? 0 : fee);
+  const riderPayable = riderGross - (parcel.commissionAmount ?? 0);
+  const total = returnHandover ? parcel.codAmount + includedFee : parcel.linkGroup ? (firstLinked ? parcel.linkGroupTotal ?? riderPayable : 0) : riderPayable;
   const orderLabel = parcel.orderId?.trim() || parcel.trackingNumber;
   const address = parcel.address.replace(/\s+/g, " ").trim();
   const shopLines=wrapManifestText(parcel.shopName??"-",ctx.returnHandover?18:10,3);
   const customerLines=wrapManifestText(parcel.customerName,ctx.returnHandover?22:11,4);
   const addressLines=wrapManifestText(address,ctx.returnHandover?38:14,4);
   const dateNote = parcel.dateChange && !returnHandover ? `Next ${parcel.dateChange.nextDeliveryDate} (${parcel.dateChange.reason.replace(/_/g, " ").toLowerCase()})` : "";
-  const noteLines=wrapManifestText([dateNote, parcel.note?.trim()].filter(Boolean).join("; "),ctx.returnHandover?32:11,4);
+  const accountingNote = paidToOs ? `Paid to OS ${money(paidToOsAmount)}; commission -${money(parcel.commissionAmount ?? 0)}` : parcel.commissionAmount ? `Commission -${money(parcel.commissionAmount)}` : "";
+  const linkedNote = parcel.linkGroup && !returnHandover && firstLinked ? `Linked group rider total ${money(parcel.linkGroupTotal ?? riderPayable)}` : "";
+  const noteLines=wrapManifestText([dateNote, accountingNote, linkedNote, parcel.note?.trim()].filter(Boolean).join("; "),ctx.returnHandover?32:11,4);
   const rowLines=Math.max(shopLines.length,customerLines.length,addressLines.length,noteLines.length,parcel.orderId?.trim()?2:1);
   const rowH=Math.max(18,rowLines*8+6);
   if (ctx.y - rowH < ctx.marginBottom) return false;
@@ -491,9 +526,9 @@ function drawParcelRow(ctx: PageContext, parcel: ManifestParcel, index: number, 
   drawText(ctx, fitManifestText(parcel.customerPhone ?? "-", 15), cols[5]!.x + 2, y1, 6, false, BRAND.slate);
   drawText(ctx, fitManifestText(parcel.township ?? parcel.zone ?? "-", 17), cols[6]!.x + 2, y1, 6, false, BRAND.slate);
   addressLines.forEach((line,i)=>drawText(ctx,line,cols[7]!.x+2,y1-i*8,6));
-  drawText(ctx, money(parcel.codAmount), cols[8]!.x + 1, y1, 6, true);
-  drawText(ctx, parcel.linkGroup && !returnHandover && !firstLinked ? "-" : money(includedFee), cols[9]!.x + 1, y1, 6, Boolean(parcel.linkGroup && !returnHandover), parcel.linkGroup && !returnHandover ? BRAND.accent : BRAND.slate);
-  drawText(ctx, parcel.linkGroup && !returnHandover ? "-" : money(total), cols[10]!.x + 1, y1, 6.5, true, BRAND.accent);
+  drawText(ctx, money(returnHandover ? parcel.codAmount : paidToOs ? 0 : parcelCod), cols[8]!.x + 1, y1, 6, true);
+  drawText(ctx, parcel.linkGroup && !returnHandover && !firstLinked ? "-" : money(returnHandover ? includedFee : paidToOs && parcel.paidToOsFeeIncluded ? 0 : fee), cols[9]!.x + 1, y1, 6, Boolean(parcel.linkGroup && !returnHandover), parcel.linkGroup && !returnHandover ? BRAND.accent : BRAND.slate);
+  drawText(ctx, parcel.linkGroup && !returnHandover && !firstLinked ? "-" : money(total), cols[10]!.x + 1, y1, 6.5, true, total < 0 ? BRAND.warning : BRAND.accent);
   drawText(ctx, statusLabel(parcel.status), statusCol.x + 1, y1, 6, true, BRAND.slate);
   if (parcel.dateChange && !returnHandover) {
     const cx = statusCol.x + 23;
@@ -508,11 +543,13 @@ function drawParcelRow(ctx: PageContext, parcel: ManifestParcel, index: number, 
   return true;
 }
 
-function drawSectionTotals(ctx: PageContext, totals: ReturnType<typeof totalsFor>) {
+function drawSectionTotals(ctx: PageContext, totals: ReturnType<typeof totalsFor>, returnHandover = false) {
   drawRect(ctx, MARGIN_X, ctx.y - 24, ctx.tableRight - MARGIN_X, 22, BRAND.blue);
   drawText(
     ctx,
-    `Orders: ${totals.count}   COD: ${money(totals.totalCod)}   Fees: ${money(totals.totalFees)}   Total: ${money(totals.totalAmount)}`,
+    returnHandover
+      ? `Orders: ${totals.count}   COD: ${money(totals.totalCod)}   Fees: ${money(totals.totalFees)}   Total: ${money(totals.totalAmount)}`
+      : `Orders: ${totals.count} | Rider COD: ${money(totals.totalCod)} | Fees: ${money(totals.totalFees)} | OS: -${money(totals.paidToOs)} | Commission: -${money(totals.commission)} | Payable: ${money(totals.riderPayable)}`,
     MARGIN_X + 8,
     ctx.y - 15,
     8,
@@ -590,7 +627,7 @@ async function buildPdfDocument(input: ManifestInput) {
       ctx = pageContext(page, pageIndex, true);
       startRiderPage(ctx, section, totals, generatedAt, statusesLabel, selectedRidersLabel, input.documentTitle, input.noteLabel, input.documentSubtitle);
     }
-    drawSectionTotals(ctx, totals);
+    drawSectionTotals(ctx, totals, returnHandover);
     drawFooter(ctx, input.footerLabel);
     pageIndex += 1;
   }

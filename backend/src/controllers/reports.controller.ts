@@ -46,6 +46,9 @@ export const riderPerformance: RequestHandler = async (req, res) => {
 
 export const osStatements: RequestHandler = async (req, res) => {
   const data = await getOsStatementReport(input(req), actor(req));
-  if (req.query.format === "csv") return sendCsv(res, `os-statements-${input(req).from}-${input(req).to}.csv`, ["businessDate", "shop", "status", "grossCollectedCod", "advanceDeduction", "returnDeduction", "deliveryFeeDeduction", "adjustmentAmount", "netAmount", "wallet"], data.settlements.map((row) => [row.businessDate.toISOString().slice(0, 10), row.shop.name, row.status, row.grossCollectedCod, row.advanceDeduction, row.returnDeduction, row.deliveryFeeDeduction, row.adjustmentAmount, row.netAmount, row.wallet]));
+  if (req.query.format === "csv") {
+    if (data.source === "OS_ACCOUNT") return sendCsv(res, `os-statements-${input(req).from}-${input(req).to}.csv`, ["batchId", "batch", "pickupDate", "originalCod", "advancePaid", "paymentsPaid", "physicalReturnCredit", "paidToOsCredit", "paidToOsCod", "paidToOsFee", "creditAvailable", "outstanding", "netAccountBalance"], data.accountBatches.map((row) => [row.batchId, row.label, row.pickupDate.toISOString().slice(0, 10), row.originalCod, row.advancePaid, row.paymentPaid, row.returnedCod, row.paidToOsCredit, row.paidToOsCod, row.paidToOsFee, row.creditAvailable, row.outstanding, row.outstanding - row.creditAvailable]));
+    return sendCsv(res, `os-statements-${input(req).from}-${input(req).to}.csv`, ["businessDate", "shop", "status", "grossCollectedCod", "advanceDeduction", "returnDeduction", "deliveryFeeDeduction", "adjustmentAmount", "netAmount", "wallet"], data.settlements.map((row) => [row.businessDate.toISOString().slice(0, 10), row.shop.name, row.status, row.grossCollectedCod, row.advanceDeduction, row.returnDeduction, row.deliveryFeeDeduction, row.adjustmentAmount, row.netAmount, row.wallet]));
+  }
   res.json({ success: true, data });
 };

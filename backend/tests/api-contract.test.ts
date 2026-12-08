@@ -708,6 +708,90 @@ describe("protected API contracts", () => {
     }
   });
 
+  test("unified parcel search returns duplicate Order IDs across pages and combines scoped filters", async () => {
+    const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const shopIds = [`unified-shop-a-${suffix}`, `unified-shop-b-${suffix}`];
+    const batchIds = [`unified-batch-a-${suffix}`, `unified-batch-b-${suffix}`];
+    try {
+      await prisma.onlineShop.createMany({ data: shopIds.map((id, index) => ({ id, name: `Unified shop ${index} ${suffix}` })) });
+      await prisma.batch.createMany({ data: batchIds.map((id, index) => ({ id, shopId: shopIds[index === 1 ? 1 : 0]!, hubId: "contract-hub", pickupDate: new Date("2026-09-20T00:00:00.000Z"), label: `Unified batch ${index} ${suffix}` })) });
+      await prisma.parcel.createMany({ data: [
+        { batchId: batchIds[0]!, trackingNumber: `UNIFIED-EXACT-${suffix}`, orderId: "116", customerName: "Exact Customer", customerPhone: "09123456789", address: "No 8 Main Road", township: "Kamayut", codAmount: 0 },
+        { batchId: batchIds[0]!, trackingNumber: `UNIFIED-SAME-SHOP-${suffix}`, orderId: "116", customerName: "Second Customer", address: "Side Road", township: "Hlaing", codAmount: 0 },
+        { batchId: batchIds[1]!, trackingNumber: `UNIFIED-OTHER-SHOP-${suffix}`, orderId: "116", customerName: "Third Customer", address: "Market Road", township: "Kamayut", codAmount: 0 },
+        { batchId: batchIds[0]!, trackingNumber: `UNIFIED-PARTIAL-${suffix}`, orderId: "X-116-A", customerName: "Fourth Customer", address: "Address", township: "Hlaing", codAmount: 0 },
+      ] });
+      const fetch = async (query: string, page = 1) => request(app)
+        .get(`/api/v1/parcels?q=${encodeURIComponent(query)}&pageSize=2&page=${page}`)
+        .set("Authorization", `Bearer ${token("OPERATIONS_MANAGER")}`);
+      const exact = await fetch("116");
+      expect(exact.status).toBe(200);
+      expect(exact.body.pagination).toMatchObject({ total: 4, page: 1, pageSize: 2 });
+      expect(exact.body.data.map((parcel: { orderId: string }) => parcel.orderId)).toEqual(["116", "116"]);
+      const secondPage = await fetch("116", 2);
+      expect(secondPage.body.pagination).toMatchObject({ total: 4, page: 2, pageSize: 2 });
+      const beyondLastPage = await fetch("116", 3);
+      expect(beyondLastPage.status).toBe(200);
+      expect(beyondLastPage.body.pagination).toMatchObject({ total: 4, page: 3, pageSize: 2, totalPages: 2 });
+      expect(beyondLastPage.body.data).toEqual([]);
+      const allMatchingIds = [...exact.body.data, ...secondPage.body.data].map((parcel: { id: string }) => parcel.id);
+      expect(new Set(allMatchingIds).size).toBe(4);
+      expect([...exact.body.data, ...secondPage.body.data].map((parcel: { orderId: string }) => parcel.orderId)).toContain("X-116-A");
+      const otherShop = await request(app)
+        .get(`/api/v1/parcels?q=116&shopId=${shopIds[1]}&pageSize=10`)
+        .set("Authorization", `Bearer ${token("OPERATIONS_MANAGER")}`);
+      expect(otherShop.status).toBe(200);
+      expect(otherShop.body.data.map((parcel: { orderId: string }) => parcel.orderId)).toEqual(["116"]);
+      const exactTracking = await fetch(`UNIFIED-EXACT-${suffix}`);
+      expect(exactTracking.body.data[0].orderId).toBe("116");
+      const phone = await fetch("၀၉၁၂၃၄၅၆၇၈၉");
+      expect(phone.body.data.map((parcel: { customerName: string }) => parcel.customerName)).toContain("Exact Customer");
+      const township = await fetch("Kamayut");
+      expect(township.body.data.map((parcel: { township: string }) => parcel.township)).toEqual(["Kamayut", "Kamayut"]);
+      const address = await fetch("Main Road");
+      expect(address.body.data.map((parcel: { customerName: string }) => parcel.customerName)).toContain("Exact Customer");
+    } finally {
+      await prisma.parcel.deleteMany({ where: { batchId: { in: batchIds } } });
+      await prisma.batch.deleteMany({ where: { id: { in: batchIds } } });
+      await prisma.onlineShop.deleteMany({ where: { id: { in: shopIds } } });
+    }
+  });
+
+  test("multiword token matches are included in search totals and every result page", async () => {
+    const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const shopId = `token-search-shop-${suffix}`;
+    const batchId = `token-search-batch-${suffix}`;
+    const ids = [`token-search-exact-${suffix}`, `token-search-name-${suffix}`, `token-search-address-${suffix}`];
+    const query = `Alpha ${suffix} North`;
+    try {
+      await prisma.onlineShop.create({ data: { id: shopId, name: `Token search shop ${suffix}` } });
+      await prisma.batch.create({ data: { id: batchId, shopId, hubId: "contract-hub", pickupDate: new Date("2026-09-20T00:00:00.000Z"), label: `Token search batch ${suffix}` } });
+      await prisma.parcel.createMany({ data: [
+        { id: ids[0]!, batchId, trackingNumber: `TOKEN-SEARCH-EXACT-${suffix}`, customerName: query, address: "Unrelated address", codAmount: 0 },
+        { id: ids[1]!, batchId, trackingNumber: `TOKEN-SEARCH-NAME-${suffix}`, customerName: `Alpha ${suffix} Middle North`, address: "Unrelated address", codAmount: 0 },
+        { id: ids[2]!, batchId, trackingNumber: `TOKEN-SEARCH-ADDRESS-${suffix}`, customerName: "Other customer", address: `North Street near Alpha ${suffix}`, codAmount: 0 },
+      ] });
+
+      const fetch = async (page: number) => request(app)
+        .get(`/api/v1/parcels?q=${encodeURIComponent(query)}&sortBy=trackingNumber&sortDirection=asc&pageSize=1&page=${page}`)
+        .set("Authorization", `Bearer ${token("OPERATIONS_MANAGER")}`);
+      const pages = await Promise.all([1, 2, 3, 4].map(fetch));
+      for (const [index, response] of pages.entries()) {
+        expect(response.status).toBe(200);
+        expect(response.body.pagination).toMatchObject({ total: 3, page: index + 1, pageSize: 1, totalPages: 3 });
+      }
+      const resultIds = pages.slice(0, 3).flatMap((response) => response.body.data.map((parcel: { id: string }) => parcel.id));
+      expect(pages.map((response) => response.body.data.length)).toEqual([1, 1, 1, 0]);
+      expect(pages[3]!.body.data).toEqual([]);
+      expect(new Set(resultIds).size).toBe(3);
+      expect(resultIds.sort()).toEqual([...ids].sort());
+    } finally {
+      await prisma.parcel.deleteMany({ where: { id: { in: ids } } });
+      await prisma.batch.deleteMany({ where: { id: batchId } });
+      await prisma.onlineShop.deleteMany({ where: { id: shopId } });
+    }
+  });
+
   test("sorts parcels by related pickup date and shop name", async () => {
     const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const shopIds = [`sort-shop-a-${suffix}`, `sort-shop-z-${suffix}`];

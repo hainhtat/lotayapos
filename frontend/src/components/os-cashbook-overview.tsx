@@ -8,7 +8,7 @@ import { api } from "@/lib/api";
 import type { LedgerAccount } from "@/lib/ledger";
 
 type Hub = { id: string; name: string };
-type OsAccounts = { shops?: Array<{ returnedCod: number; creditAvailable: number }> };
+type OsAccounts = { shops?: Array<{ returnedCod: number; paidToOsCredit: number; creditAvailable: number; accountBalance: number }> };
 
 export function OsCashbookOverview({ ledger, hubs = [] }: { ledger: LedgerAccount[]; hubs?: Hub[] }) {
   const { t } = useTranslation();
@@ -25,9 +25,11 @@ export function OsCashbookOverview({ ledger, hubs = [] }: { ledger: LedgerAccoun
     queryFn: () => api<OsAccounts>(`/finance/os-accounts${hubId ? `?hubId=${encodeURIComponent(hubId)}` : ""}`).then((response) => response.data),
     enabled: !requiresHub || Boolean(hubId),
   });
-  const creditsRecorded = accounts.data?.shops?.reduce((sum, shop) => sum + shop.returnedCod, 0) ?? 0;
+  const creditsRecorded = accounts.data?.shops?.reduce((sum, shop) => sum + shop.returnedCod + (shop.paidToOsCredit ?? 0), 0) ?? 0;
+  const paidToOsCredits = accounts.data?.shops?.reduce((sum, shop) => sum + (shop.paidToOsCredit ?? 0), 0) ?? 0;
   const creditAvailable = accounts.data?.shops?.reduce((sum, shop) => sum + shop.creditAvailable, 0) ?? 0;
   const codPayable = ledger.find((entry) => entry.account === "OS_COD_PAYABLE")?.balance ?? 0;
+  const accountBalance = accounts.data?.shops?.reduce((sum, shop) => sum + (shop.accountBalance ?? 0), 0) ?? 0;
   const cards = [
     { key: "recorded", value: creditsRecorded, label: t("osCreditsRecorded"), hint: t("osCreditsRecordedHint") },
     { key: "available", value: creditAvailable, label: t("osCreditAvailable"), hint: t("osCreditAvailableHint") },
@@ -48,7 +50,9 @@ export function OsCashbookOverview({ ledger, hubs = [] }: { ledger: LedgerAccoun
       </div>}
       <div className="mt-5 overflow-x-auto"><table className="w-full min-w-[480px] text-left text-sm"><thead><tr className="border-b border-slate-100 text-xs uppercase tracking-wide text-slate-400 dark:border-white/10"><th className="pb-2">{t("account")}</th><th className="pb-2 text-right">{t("balance")}</th></tr></thead><tbody>
         <tr className="border-b border-slate-50 dark:border-white/5"><td className="py-2.5 font-medium">{t("osCreditsRecorded")}</td><td className="py-2.5 text-right font-semibold">{creditsRecorded.toLocaleString()} MMK</td></tr>
+        <tr className="border-b border-slate-50 dark:border-white/5"><td className="py-2.5 font-medium">{t("paidToOsCredit")}</td><td className="py-2.5 text-right font-semibold">{paidToOsCredits.toLocaleString()} MMK</td></tr>
         <tr className="border-b border-slate-50 dark:border-white/5"><td className="py-2.5 font-medium">{t("osCreditAvailable")}</td><td className="py-2.5 text-right font-semibold">{creditAvailable.toLocaleString()} MMK</td></tr>
+        <tr className="border-b border-slate-50 dark:border-white/5"><td className="py-2.5 font-medium">{t("netOsAccountBalance")}</td><td className="py-2.5 text-right font-semibold">{accountBalance.toLocaleString()} MMK</td></tr>
         <tr className="border-b border-slate-50 dark:border-white/5"><td className="py-2.5 font-medium">OS COD PAYABLE</td><td className="py-2.5 text-right font-semibold">{codPayable.toLocaleString()} MMK</td></tr>
       </tbody></table></div>
     </section>
