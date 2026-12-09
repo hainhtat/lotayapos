@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { ApiError, api } from "@/lib/api";
+import { createIdempotencyKey } from "@/lib/idempotency-key";
 import { useRef, useState } from "react";
 import { useAuth } from "@/app/auth";
 import { hubBusinessDate } from "@/lib/business-date";
@@ -32,7 +33,7 @@ export function CreateBatchDialog({ shops, hubs, onClose }: { shops: Shop[]; hub
   const persistRequest = (body: string) => { try { sessionStorage.setItem(storageKey, body); } catch { throw new ApiError("Browser storage is unavailable. Enable storage before recording an advance.", "STORAGE_UNAVAILABLE", locked ? 503 : 400); } };
   const [recovered] = useState(() => { try { return sessionStorage.getItem(storageKey); } catch { return null; } });
   const restored = (() => { try { return recovered ? JSON.parse(recovered) as { shopId: string; hubId?: string; pickupDate: string; batchName: string; advancePaid?: number; wallets: { cash: number; kbzPay: number; wavePay: number } } : null; } catch { return null; } })();
-  const idempotencyKey = useRef(`batch-${crypto.randomUUID()}`);
+  const idempotencyKey = useRef(createIdempotencyKey("batch-"));
   const request = useRef<string | null>(recovered);
   const sending = useRef(false);
   const [locked, setLocked] = useState(Boolean(recovered));
@@ -43,7 +44,7 @@ export function CreateBatchDialog({ shops, hubs, onClose }: { shops: Shop[]; hub
   const advanceSplitValid = walletAmountsValid;
   const create = useMutation({
     mutationFn: (values: Values) => { const wallets = { cash: canPay ? safeAmount(values.cash) : 0, kbzPay: canPay ? safeAmount(values.kbzPay) : 0, wavePay: canPay ? safeAmount(values.wavePay) : 0 }; request.current ??= JSON.stringify({ shopId: values.shopId, pickupDate: values.pickupDate, batchName: values.batchName, advancePaid: wallets.cash + wallets.kbzPay + wallets.wavePay, wallets, idempotencyKey: idempotencyKey.current, ...(values.hubId ? { hubId: values.hubId } : {}) }); persistRequest(request.current); return api<CreatedBatch>("/operations/batches", { method: "POST", body: request.current }); },
-    onError: error => { sending.current = false; if (error instanceof ApiError && error.status && error.status >= 400 && error.status < 500) { forgetRequest(); request.current = null; idempotencyKey.current = `batch-${crypto.randomUUID()}`; setLocked(false); } else setLocked(true); },
+    onError: error => { sending.current = false; if (error instanceof ApiError && error.status && error.status >= 400 && error.status < 500) { forgetRequest(); request.current = null; idempotencyKey.current = createIdempotencyKey("batch-"); setLocked(false); } else setLocked(true); },
     onSuccess: async ({ data }) => { forgetRequest(); notifySuccess(t("batchCreated")); await Promise.all(["dashboard", "operations-batches", "ledger", "os-accounts", "wallet-alerts"].map(key => queryClient.invalidateQueries({ queryKey: [key] }))); navigate(`/batches/${data.id}`); },
   });
   return <ModalPortal><div className="fixed inset-0 z-[100] grid place-items-center overflow-y-auto bg-black/50 p-4"><div role="dialog" aria-modal="true" aria-labelledby="batch-title" className="my-6 w-full max-w-2xl rounded-3xl bg-white p-6 text-slate-950 shadow-2xl dark:bg-[#181a1d] dark:text-white">
