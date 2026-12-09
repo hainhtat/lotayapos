@@ -7,6 +7,7 @@ import { assertCashbookOpen } from "./finance/cashbook-policy.js";
 import { buildRiderCommissionLines, buildRiderReceivableRecognitionLines, calculateCommissionAmount, journalEntryIsUnreversed, nextVersionedJournalSourceId } from "./parcel.service.js";
 import { accountRows, finalizeAutomaticBatchAccounting, postedAdvanceByBatch, syncBatchObligation } from "./os-account.service.js";
 import { resolveCommissionRateBps } from "../utils/commission.js";
+import { resolveLinkedDeliveryPricingRule } from "./finance/linked-delivery-pricing.js";
 import { buildDeliveryCollectionLines } from "./ledger.service.js";
 import { businessDateUtcBoundary, nextCalendarDate } from "../utils/business-date.js";
 import { threeDaysInHandSnapshot } from "../utils/parcel-age.js";
@@ -368,7 +369,7 @@ export async function createBatch(input: { shopId: string; pickupDate: string; b
     return await prisma.$transaction(async tx => {
       const walletAdvance = wallets.cash + wallets.kbzPay + wallets.wavePay;
       if (walletAdvance > 0) await assertCashbookOpen(tx, pickupDate, hubId);
-      const batch = await tx.batch.create({ data: { shopId: shop.id, hubId, pickupDate, label: input.batchName, advancePaid: walletAdvance, automaticAccounting: true, creationKey, creationHash, createdBy: actor.id }, include: { shop: true, parcels: true } });
+      const batch = await tx.batch.create({ data: { shopId: shop.id, hubId, pickupDate, label: input.batchName, advancePaid: walletAdvance, automaticAccounting: true, compensationEngine: "LEGACY", creationKey, creationHash, createdBy: actor.id }, include: { shop: true, parcels: true } });
       if (walletAdvance > 0) await tx.journalEntry.create({ data: {
         sourceType: "BATCH_PICKUP_ADVANCE", sourceId: batch.id, hubId, businessDate: pickupDate,
         description: `Advance paid for ${batch.label} by ${actor.id}`,
@@ -593,11 +594,15 @@ export function isAssignmentEligible(parcel: { riderId: string | null; status: s
   return parcel.riderId === null && assignmentEligibleStatuses.includes(parcel.status);
 }
 
-export function calculateLinkedDeliveryFee(baseDeliveryFee: number, parcelCount: number, increment = 1000) {
+export function calculateLinkedDeliveryFee(baseDeliveryFee: number, parcelCount: number, increment: number) {
   if (!Number.isInteger(baseDeliveryFee) || baseDeliveryFee < 0 || !Number.isInteger(parcelCount) || parcelCount < 1 || !Number.isInteger(increment) || increment < 0) {
     throw new ApiError(400, "INVALID_LINKED_FEE", "Linked delivery fee inputs are invalid");
   }
-  return baseDeliveryFee + (parcelCount - 1) * increment;
+  const totalDeliveryFee = baseDeliveryFee + (parcelCount - 1) * increment;
+  if (!Number.isSafeInteger(totalDeliveryFee) || totalDeliveryFee > 2_147_483_647) {
+    throw new ApiError(400, "INVALID_LINKED_FEE", "Linked delivery fee exceeds the supported MMK amount");
+  }
+  return totalDeliveryFee;
 }
 
 export function normalizeDeliveryAddress(address: string) {
@@ -613,15 +618,35 @@ export async function linkParcels(input: { parcelIds: string[]; responsibleRider
   if (parcelIds.length > 20) throw new ApiError(400, "LINK_GROUP_TOO_LARGE", "A linked group may contain at most 20 parcels");
   const rider = await prisma.rider.findUnique({ where: { id: input.responsibleRiderId }, include: { user: { select: { active: true, role: true } } } });
   if (!rider?.user.active || rider.user.role !== "RIDER" || !rider.hubId || (user.role !== "SUPERADMIN" && rider.hubId !== user.hubId)) throw new ApiError(404, "RIDER_NOT_FOUND", "Active responsible rider was not found in scope");
-  const parcels = await prisma.parcel.findMany({ where: { id: { in: parcelIds } }, select: { id: true, address: true, deliveryFee: true, riderId: true, linkGroupId: true, status: true, updatedAt: true, batch: { select: { hubId: true } } } });
+  const parcels = await prisma.parcel.findMany({ where: { id: { in: parcelIds } }, select: { id: true, address: true, deliveryFee: true, riderId: true, linkGroupId: true, status: true, updatedAt: true, batch: { select: { hubId: true, shopId: true, compensationEngine: true } } } });
   const first = parcels[0];
   if (parcels.length !== parcelIds.length || !first || parcels.some((parcel) => parcel.linkGroupId || ["DELIVERED", "RETURNED", "VOIDED"].includes(parcel.status) || parcel.batch.hubId !== rider.hubId || (user.role !== "SUPERADMIN" && parcel.batch.hubId !== user.hubId))) {
     throw new ApiError(409, "PARCELS_NOT_LINKABLE", "Every parcel must be unlinked, not delivered or returned, and in the responsible rider's hub");
   }
-  const baseDeliveryFee = Math.max(...parcels.map((parcel) => parcel.deliveryFee ?? 0));
-  const totalDeliveryFee = calculateLinkedDeliveryFee(baseDeliveryFee, parcels.length);
+  const engineOwners = new Set(parcels.map((parcel) => parcel.batch.compensationEngine));
+  if (engineOwners.size !== 1 || !["LEGACY", "NEW"].includes(first.batch.compensationEngine)) {
+    throw new ApiError(409, "CROSS_ENGINE_LINK", "Linked groups cannot combine batches owned by different compensation engines");
+  }
   return prisma.$transaction(async (tx) => {
-    const group = await tx.parcelLinkGroup.create({ data: { address: first.address, baseDeliveryFee, totalDeliveryFee } });
+    const baseDeliveryFee = Math.max(...parcels.map((parcel) => parcel.deliveryFee ?? 0));
+    const pricingRule = first.batch.compensationEngine === "NEW"
+      ? await resolveLinkedDeliveryPricingRule(tx, { hubId: rider.hubId, shopIds: parcels.map((parcel) => parcel.batch.shopId) })
+      : null;
+    const additionalParcelAmount = pricingRule?.additionalParcelAmount ?? 1000;
+    const totalDeliveryFee = calculateLinkedDeliveryFee(baseDeliveryFee, parcels.length, additionalParcelAmount);
+    const group = await tx.parcelLinkGroup.create({ data: {
+      address: first.address,
+      baseDeliveryFee,
+      totalDeliveryFee,
+      pricingRuleId: pricingRule?.id ?? null,
+      pricingRuleVersion: pricingRule?.version ?? null,
+      pricingScopeKey: pricingRule?.scopeKey ?? "LEGACY_FIXED_1000",
+      pricingEffectiveFrom: pricingRule?.effectiveFrom ?? null,
+      pricingEffectiveTo: pricingRule?.effectiveTo ?? null,
+      pricingBaseFee: baseDeliveryFee,
+      additionalParcelAmount,
+      pricingParcelCount: parcels.length,
+    } });
     for (const parcel of parcels) {
       const status = ["CREATED", "PICKED_UP"].includes(parcel.status) ? "ASSIGNED" : parcel.status;
       const updated = await tx.parcel.updateMany({ where: { id: parcel.id, linkGroupId: null, updatedAt: parcel.updatedAt }, data: { linkGroupId: group.id, riderId: rider.id, status } });

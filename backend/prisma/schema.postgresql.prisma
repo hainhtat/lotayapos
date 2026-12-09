@@ -26,6 +26,8 @@ model User {
   locationImports    LocationImportAudit[]
   userAuditsAuthored UserAdminAudit[]       @relation("UserAdminAuditActor")
   userAuditsTargeted UserAdminAudit[]       @relation("UserAdminAuditTarget")
+  linkedPricingRulesCreated LinkedDeliveryPricingRule[] @relation("LinkedPricingRuleCreator")
+  linkedPricingAudits LinkedDeliveryPricingRuleAudit[] @relation("LinkedPricingAuditActor")
   parcelFieldAudits  ParcelFieldAudit[]     @relation("ParcelFieldAuditActor")
   refreshTokens      RefreshToken[]
   createdAt          DateTime              @default(now())
@@ -89,6 +91,7 @@ model Hub {
   journalEntries JournalEntry[]
   cashbookDays   CashbookDay[]
   expenses       ExpenseEntry[]
+  linkedPricingRules LinkedDeliveryPricingRule[]
   createdAt      DateTime       @default(now())
 }
 
@@ -163,6 +166,7 @@ model OnlineShop {
   active    Boolean  @default(true)
   includeDeliveryFeeInOsCredit Boolean @default(false)
   batches   Batch[]
+  linkedPricingRules LinkedDeliveryPricingRule[]
   settlements OsSettlement[]
   osPayments OsAccountPayment[]
   createdAt DateTime @default(now())
@@ -192,6 +196,7 @@ model Batch {
   label       String
   advancePaid Int        @default(0)
   automaticAccounting Boolean @default(false)
+  compensationEngine String @default("LEGACY") // LEGACY | NEW; immutable through ordinary operations
   creationKey String? @unique
   creationHash String?
   createdBy String?
@@ -391,9 +396,63 @@ model ParcelLinkGroup {
   address          String
   baseDeliveryFee  Int
   totalDeliveryFee Int
+  pricingRuleId String?
+  pricingRuleVersion Int?
+  pricingScopeKey String?
+  pricingEffectiveFrom DateTime?
+  pricingEffectiveTo DateTime?
+  pricingBaseFee Int?
+  additionalParcelAmount Int?
+  pricingParcelCount Int?
   parcels          Parcel[]
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
+}
+
+model CompensationEngineActivation {
+  id String @id @default("global")
+  active Boolean @default(false)
+  activatedAt DateTime?
+  activatedById String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model LinkedDeliveryPricingRule {
+  id String @id @default(cuid())
+  scope String // COMPANY | HUB | SHOP | HUB_SHOP
+  scopeKey String
+  hubId String?
+  hub Hub? @relation(fields: [hubId], references: [id], onDelete: Restrict)
+  shopId String?
+  shop OnlineShop? @relation(fields: [shopId], references: [id], onDelete: Restrict)
+  version Int
+  effectiveFrom DateTime
+  effectiveTo DateTime?
+  additionalParcelAmount Int
+  active Boolean @default(true)
+  createdById String?
+  createdBy User? @relation("LinkedPricingRuleCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt DateTime @default(now())
+  audits LinkedDeliveryPricingRuleAudit[]
+
+  @@unique([scopeKey, version])
+  @@index([scopeKey, active, effectiveFrom, effectiveTo])
+}
+
+model LinkedDeliveryPricingRuleAudit {
+  id String @id @default(cuid())
+  ruleId String
+  rule LinkedDeliveryPricingRule @relation(fields: [ruleId], references: [id], onDelete: Restrict)
+  actorId String
+  actor User @relation("LinkedPricingAuditActor", fields: [actorId], references: [id], onDelete: Restrict)
+  action String
+  beforeJson String?
+  afterJson String?
+  createdAt DateTime @default(now())
+
+  @@index([ruleId, createdAt])
+  @@index([actorId, createdAt])
 }
 
 model PackageAssignment {

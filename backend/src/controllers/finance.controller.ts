@@ -9,6 +9,7 @@ import { listTransactionHubs, listWalletTransactions } from "../services/finance
 import * as osAccountService from "../services/os-account.service.js";
 import * as expenseService from "../services/finance/expenses.js";
 import * as cashbookPostingService from "../services/finance/cashbook-postings.js";
+import * as linkedPricingService from "../services/finance/linked-delivery-pricing.js";
 
 const actor = (req: Parameters<RequestHandler>[0]) => ({ id: req.auth!.sub, role: req.auth!.role });
 
@@ -82,5 +83,8 @@ export const approveOsCutoverAdjustment: RequestHandler = async (req, res) => re
 export const createOsPayment: RequestHandler = async (req, res) => res.status(201).json({ success: true, data: await osAccountService.postOsPayment(req.body, actor(req)) });
 export const voidOsPayment: RequestHandler = async (req, res) => res.json({ success: true, data: await osAccountService.voidOsPayment({ id: String(req.params.id), ...req.body }, actor(req)) });
 export const replaceOsPayment: RequestHandler = async (req, res) => res.status(201).json({ success: true, data: await osAccountService.replaceOsPayment({ id: String(req.params.id), ...req.body }, actor(req)) });
+export const linkedDeliveryPricingRules: RequestHandler = async (req, res) => res.json({ success: true, data: await linkedPricingService.listLinkedDeliveryPricingRules(actor(req)) });
+export const createLinkedDeliveryPricingRule: RequestHandler = async (req, res) => res.status(201).json({ success: true, data: await linkedPricingService.createLinkedDeliveryPricingRule(req.body, actor(req)) });
+export const deactivateLinkedDeliveryPricingRule: RequestHandler = async (req, res) => res.json({ success: true, data: await linkedPricingService.deactivateLinkedDeliveryPricingRule(String(req.params.id), actor(req)) });
 import { receiveOsReturnsBulk as receiveManyReturns } from "../services/finance/os-returns.js";
 export const receiveOsReturnsBulk: import("express").RequestHandler = async (req, res) => res.json({ success: true, data: await receiveManyReturns(req.body, { id: req.auth!.sub, role: req.auth!.role }) });

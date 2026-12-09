@@ -13,8 +13,8 @@ const userId = `suggest-user-${nonce}`;
 const batchIds = Array.from({length: 4}, (_, i) => `suggest-batch-${i}-${nonce}`);
 const token = (role = "DISPATCHER") => signAccessToken({ sub: userId, email: `suggest-${nonce}@test.local`, role, tokenVersion: 0 });
 
-function candidate(id: string, customerName = "May Aung", customerPhone = "09123456789", shop = shopId, hub = hubId) {
-  return { id, trackingNumber: id, customerName, customerPhone, address: id, township: "Hlaing", status: "PICKED_UP", riderId: null, deliveryFee: 4000, createdAt: new Date(), batch: { shopId: shop, hubId: hub, shop: { name: shop } } };
+function candidate(id: string, customerName = "May Aung", customerPhone = "09123456789", shop = shopId, hub = hubId, engine: "LEGACY" | "NEW" = "LEGACY") {
+  return { id, trackingNumber: id, customerName, customerPhone, address: id, township: "Hlaing", status: "PICKED_UP", riderId: null, deliveryFee: 4000, createdAt: new Date(), batch: { shopId: shop, hubId: hub, compensationEngine: engine, shop: { name: shop } } };
 }
 
 describe("dispatch link suggestions", () => {
@@ -57,10 +57,21 @@ describe("dispatch link suggestions", () => {
     expect((await request(app).get(`${path}?hubId=${otherHubId}`).set("Authorization",`Bearer ${token()}`)).status).toBe(403);
   });
   test("name and phone are both required within one shop and hub; large groups disclose truncation", () => {
-    expect(buildParcelLinkSuggestions([candidate("a"),candidate("b","Other"),candidate("c","May Aung","0922222222"),candidate("d","May Aung","09123456789",otherShopId),candidate("e","May Aung","09123456789",shopId,otherHubId)]).groups).toHaveLength(0);
-    const result=buildParcelLinkSuggestions(Array.from({length:22},(_,i)=>candidate(String(i))));
+    expect(buildParcelLinkSuggestions([candidate("a"),candidate("b","Other"),candidate("c","May Aung","0922222222"),candidate("d","May Aung","09123456789",otherShopId),candidate("e","May Aung","09123456789",shopId,otherHubId)], () => 1000).groups).toHaveLength(0);
+    const result=buildParcelLinkSuggestions(Array.from({length:22},(_,i)=>candidate(String(i))), () => 1000);
     expect(result.groups[0]?.parcels).toHaveLength(20);
     expect(result.groups[0]?.omittedCandidates).toBe(2);
     expect(result.omittedCandidates).toBe(2);
+  });
+  test("uses legacy pricing, configured new pricing, and omits mixed-engine suggestion groups", () => {
+    const sameIdentity = (id: string, name: string, engine: "LEGACY" | "NEW") => candidate(id, name, "09123456789", shopId, hubId, engine);
+    const result = buildParcelLinkSuggestions([
+      sameIdentity("legacy-a", "Legacy customer", "LEGACY"), sameIdentity("legacy-b", "Legacy customer", "LEGACY"),
+      sameIdentity("new-a", "New customer", "NEW"), sameIdentity("new-b", "New customer", "NEW"),
+      sameIdentity("mixed-a", "Mixed customer", "LEGACY"), sameIdentity("mixed-b", "Mixed customer", "NEW"),
+    ], (engine) => engine === "NEW" ? 2_500 : 8_000);
+    expect(result.groups).toHaveLength(2);
+    expect(result.groups.map((group) => group.totalDeliveryFee).sort((a, b) => a - b)).toEqual([5_000, 6_500]);
+    expect(result.groups.every((group) => !group.parcels.some((parcel) => parcel.id.startsWith("mixed-")))).toBe(true);
   });
 });

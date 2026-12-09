@@ -5,7 +5,7 @@ import { asyncHandler } from "../../utils/async-handler.js";
 import { ledgerSummary } from "../../controllers/finance.controller.js";
 import { osHistoryRouter } from "./os-history.routes.js";
 import { receiveOsReturnsBulk } from "../../controllers/finance.controller.js";
-import { adjustment, amendOsSettlement, approveOsCutoverAdjustment, approveVariance, close, createExpense, createExpenseCategory, createOsPayment, createOsSettlement, declareSettlement, deliveryCollection, editOsSettlementDraft, expenseCategories, expenses, ledger, openingBalance, osAccountHistory, osAccounts, osPendingReturns, osSettlementDetail, osSettlementDrafts, osSettlementPreview, osSettlements, receiveOsReturn, reopen, replaceOsPayment, reversal, reverseOsSettlement, returnDeduction, riderOutstanding, savedOsSettlementDrafts, saveOsSettlementDraft, settlement, settlementPreview, voidOsPayment, walletTransfer, walletTransactions, transactionHubs } from "../../controllers/finance.controller.js";
+import { adjustment, amendOsSettlement, approveOsCutoverAdjustment, approveVariance, close, createExpense, createExpenseCategory, createLinkedDeliveryPricingRule, createOsPayment, createOsSettlement, declareSettlement, deliveryCollection, deactivateLinkedDeliveryPricingRule, editOsSettlementDraft, expenseCategories, expenses, ledger, linkedDeliveryPricingRules, openingBalance, osAccountHistory, osAccounts, osPendingReturns, osSettlementDetail, osSettlementDrafts, osSettlementPreview, osSettlements, receiveOsReturn, reopen, replaceOsPayment, reversal, reverseOsSettlement, returnDeduction, riderOutstanding, savedOsSettlementDrafts, saveOsSettlementDraft, settlement, settlementPreview, voidOsPayment, walletTransfer, walletTransactions, transactionHubs } from "../../controllers/finance.controller.js";
 import { walletTransactionValidators } from "../../validators/finance/wallet-transactions.js";
 import { createRiderSettlementValidators, declareRiderSettlementValidators, riderOutstandingValidators, riderSettlementPreviewValidators } from "../../validators/finance/rider-settlements.js";
 import { approveCashbookVarianceValidators, cashbookAdjustmentValidators, closeCashbookValidators, openingBalanceValidators, reopenCashbookValidators, walletTransferValidators } from "../../validators/finance/cashbook.js";
@@ -14,6 +14,7 @@ import { deliveryCollectionValidators, ledgerListValidators, returnDeductionVali
 import { cutoverAdjustmentValidators, osAccountHistoryValidators, osAccountsValidators, osPaymentValidators, replaceOsPaymentValidators, voidOsPaymentValidators } from "../../validators/finance/os-accounts.js";
 import { osPendingReturnsValidators, receiveOsReturnValidators, receiveOsReturnsBulkValidators } from "../../validators/finance/os-returns.js";
 import { amendOsSettlementValidators, createOsSettlementValidators, editOsSettlementDraftValidators, osSettlementDetailValidators, osSettlementDraftListValidators, osSettlementListValidators, osSettlementPreviewValidators, reverseOsSettlementValidators, savedOsSettlementDraftListValidators, saveOsSettlementDraftValidators } from "../../validators/finance/os-settlement-routes.js";
+import { createLinkedPricingRuleValidators, linkedPricingRuleIdValidators } from "../../validators/finance/linked-delivery-pricing.js";
 
 export const financeRouter = Router();
 financeRouter.use("/os-history", osHistoryRouter);
@@ -26,6 +27,9 @@ financeRouter.get("/ledger/summary", requireAuth, requireRoles("SUPERADMIN", "FI
 financeRouter.post("/ledger/delivery-collections", requireAuth, requireRoles("SUPERADMIN", "FINANCE", "OPERATIONS_MANAGER"), deliveryCollectionValidators, validation, asyncHandler(deliveryCollection));
 financeRouter.post("/ledger/return-deductions", requireAuth, requireRoles("SUPERADMIN", "FINANCE", "OPERATIONS_MANAGER"), returnDeductionValidators, validation, asyncHandler(returnDeduction));
 financeRouter.post("/ledger/reversals", requireAuth, requireRoles("SUPERADMIN", "FINANCE"), reversalValidators, validation, asyncHandler(reversal));
+financeRouter.get("/linked-delivery-pricing-rules", requireAuth, requireRoles("SUPERADMIN", "FINANCE"), asyncHandler(linkedDeliveryPricingRules));
+financeRouter.post("/linked-delivery-pricing-rules", requireAuth, requireRoles("SUPERADMIN", "FINANCE"), createLinkedPricingRuleValidators, validation, asyncHandler(createLinkedDeliveryPricingRule));
+financeRouter.post("/linked-delivery-pricing-rules/:id/deactivate", requireAuth, requireRoles("SUPERADMIN", "FINANCE"), linkedPricingRuleIdValidators, validation, asyncHandler(deactivateLinkedDeliveryPricingRule));
 financeRouter.get("/os-accounts", requireAuth, requireRoles("SUPERADMIN", "FINANCE", "OPERATIONS_MANAGER", "AUDITOR"), osAccountsValidators, validation, asyncHandler(osAccounts));
 financeRouter.get("/os-accounts/:shopId/history", requireAuth, requireRoles("SUPERADMIN", "FINANCE", "OPERATIONS_MANAGER", "AUDITOR"), osAccountHistoryValidators, validation, asyncHandler(osAccountHistory));
 financeRouter.post("/os-accounts/cutover-adjustment", requireAuth, requireRoles("SUPERADMIN"), cutoverAdjustmentValidators, validation, asyncHandler(approveOsCutoverAdjustment));

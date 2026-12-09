@@ -80,6 +80,8 @@ describe("automatic batch advance recording", () => {
   test("save records split wallets once; retry replays and changed retry conflicts", async () => {
     const batch = await createBatch(input(), admin);
     expect(batch.automaticAccounting).toBe(true);
+    expect(batch.compensationEngine).toBe("LEGACY");
+    await expect(prisma.compensationEngineActivation.findUnique({ where: { id: "global" } })).resolves.toMatchObject({ active: false });
     expect((await createBatch(input(), admin)).id).toBe(batch.id);
     await expect(createBatch({ ...input(), batchName: "Changed" }, admin)).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
     const entries = await prisma.journalEntry.findMany({ where: { sourceType: "BATCH_PICKUP_ADVANCE", sourceId: batch.id }, include: { lines: true } });
@@ -99,6 +101,8 @@ describe("automatic batch advance recording", () => {
     });
     const finalized = await finalizeBatch(batch.id, dispatcher);
     expect(finalized).toMatchObject({ totalCod: 2_000_000, advancePaid: 1_000_000, outstanding: 1_000_000, carryForwardCredit: 0 });
+    await expect(prisma.batch.findUniqueOrThrow({ where: { id: batch.id }, select: { compensationEngine: true } }))
+      .resolves.toEqual({ compensationEngine: "LEGACY" });
     await expect(previewOsSettlement({ shopId, hubId, batchIds: [batch.id] }, admin)).rejects.toMatchObject({ code: "OS_ACCOUNT_CUTOVER" });
     await expect(bulkCreateParcels(batch.id, { parcels: [{ ...parcel, codAmount: 500000 }] }, dispatcher)).rejects.toMatchObject({ code: "BATCH_FINALIZED" });
     expect((await prisma.osBatchObligation.findUniqueOrThrow({ where: { batchId: batch.id } })).originalCod).toBe(2000000);
@@ -198,7 +202,11 @@ describe("automatic batch advance recording", () => {
     const partialBatch = await createBatch({ ...input(), shopId: accountingShopId, pickupDate: "2037-03-01", advancePaid: 20000, wallets: { cash: 20000, kbzPay: 0, wavePay: 0 }, idempotencyKey: `partial-batch-${suffix}` }, admin);
     const [partialParcel] = await bulkCreateParcels(partialBatch.id, { parcels: [{ customerName: "Partial return", address: "Address", townshipId, codAmount: 70000 }] }, dispatcher);
     await prisma.parcel.update({ where: { id: partialParcel!.id }, data: { status: "OUT_FOR_DELIVERY", riderId } });
+    await expect(prisma.batch.findUniqueOrThrow({ where: { id: partialBatch.id }, select: { compensationEngine: true } }))
+      .resolves.toEqual({ compensationEngine: "LEGACY" });
     await updateStatus(partialParcel!.id, "PARTIAL", dispatcher, partialReasonCode, undefined, 60000);
+    await expect(prisma.batch.findUniqueOrThrow({ where: { id: partialBatch.id }, select: { compensationEngine: true } }))
+      .resolves.toEqual({ compensationEngine: "LEGACY" });
     expect(await prisma.journalEntry.count({ where: { sourceType: "OS_PARTIAL_RETURN_ADJUSTMENT", sourceId: partialParcel!.id } })).toBe(0);
     const partialFinalized = await finalizeBatch(partialBatch.id, dispatcher);
     expect(partialFinalized).toMatchObject({ totalCod: 70000, advancePaid: 20000, outstanding: 50000 });

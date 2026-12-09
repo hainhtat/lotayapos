@@ -3,7 +3,7 @@ import { app } from "../src/app.js";
 import { prisma } from "../src/config/database.js";
 import { signAccessToken } from "../src/utils/jwt.js";
 import { buildDeliveryCollectionLines } from "../src/services/ledger.service.js";
-import { buildPickupAdvanceJournalLines } from "../src/services/operations.service.js";
+import { buildPickupAdvanceJournalLines, reassignParcel } from "../src/services/operations.service.js";
 
 describe("parcel corrections and delivery fee edits", () => {
   const suffix = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
@@ -234,13 +234,25 @@ describe("parcel corrections and delivery fee edits", () => {
     const response = await request(app)
       .patch(`/api/v1/parcels/${editableParcelId}`)
       .set("Authorization", `Bearer ${dispatcherToken()}`)
-      .send({ deliveryFee: 3500 });
+      .send({ deliveryFee: 3500, compensationEngine: "NEW" });
 
     expect(response.status).toBe(200);
     expect(response.body.data.deliveryFee).toBe(3500);
 
     const stored = await prisma.parcel.findUniqueOrThrow({ where: { id: editableParcelId }, select: { deliveryFee: true } });
     expect(stored.deliveryFee).toBe(3500);
+    await expect(prisma.batch.findUniqueOrThrow({ where: { id: editableBatchId }, select: { compensationEngine: true } }))
+      .resolves.toEqual({ compensationEngine: "LEGACY" });
+  });
+
+  test("preserves batch ownership when an assigned parcel is reassigned", async () => {
+    const batchBefore = await prisma.batch.findUniqueOrThrow({ where: { id: editableBatchId }, select: { compensationEngine: true } });
+    expect(batchBefore.compensationEngine).toBe("LEGACY");
+    await reassignParcel(editableParcelId, { riderId: rider2Id, reason: "Cover reassignment" }, { id: dispatcherId, role: "DISPATCHER" });
+    await expect(prisma.parcel.findUniqueOrThrow({ where: { id: editableParcelId }, select: { riderId: true } }))
+      .resolves.toEqual({ riderId: rider2Id });
+    await expect(prisma.batch.findUniqueOrThrow({ where: { id: editableBatchId }, select: { compensationEngine: true } }))
+      .resolves.toEqual(batchBefore);
   });
 
   test("records attributable before/after field history and does not audit a no-op", async () => {
@@ -280,7 +292,11 @@ describe("parcel corrections and delivery fee edits", () => {
   });
 
   test("blocks delivery fee edits on delivered parcels", async () => {
+    await expect(prisma.batch.findUniqueOrThrow({ where: { id: deliveredEditBatchId }, select: { compensationEngine: true } }))
+      .resolves.toEqual({ compensationEngine: "LEGACY" });
     await deliverParcel(deliveredEditParcelId);
+    await expect(prisma.batch.findUniqueOrThrow({ where: { id: deliveredEditBatchId }, select: { compensationEngine: true } }))
+      .resolves.toEqual({ compensationEngine: "LEGACY" });
 
     const response = await request(app)
       .patch(`/api/v1/parcels/${deliveredEditParcelId}`)

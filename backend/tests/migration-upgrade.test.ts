@@ -56,3 +56,42 @@ describe("hub-scoped finance migration", () => {
     }
   });
 });
+
+describe("batch ownership and linked pricing migration", () => {
+  test("backfills existing batches as LEGACY and preserves historical linked fees", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "lotaya-compensation-upgrade-"));
+    const database = join(directory, "upgrade.db");
+    const migrationsRoot = resolve("prisma/migrations");
+    const targetMigration = "20261209100000_batch_compensation_ownership_linked_pricing";
+    try {
+      const migrations = readdirSync(migrationsRoot)
+        .filter((name) => /^\d/.test(name) && name < targetMigration)
+        .sort();
+      for (const migration of migrations) {
+        execFileSync("sqlite3", [database, `.read ${join(migrationsRoot, migration, "migration.sql")}`]);
+      }
+      execFileSync("sqlite3", [database, `
+        INSERT INTO Hub(id,name) VALUES('hub-a','Hub A');
+        INSERT INTO OnlineShop(id,name) VALUES('shop-a','Shop A');
+        INSERT INTO Batch(id,shopId,pickupDate,hubId,label) VALUES('legacy-batch','shop-a','2026-12-01','hub-a','Legacy Batch');
+        INSERT INTO ParcelLinkGroup(id,address,baseDeliveryFee,totalDeliveryFee,updatedAt) VALUES('legacy-group','Shared address',4000,6000,'2026-12-01');
+      `]);
+      execFileSync("sqlite3", [database, `.read ${join(migrationsRoot, targetMigration, "migration.sql")}`]);
+
+      const migrationEvidence = execFileSync("sqlite3", [database, `
+        SELECT compensationEngine FROM Batch WHERE id = 'legacy-batch';
+        SELECT CAST(active AS INTEGER) FROM CompensationEngineActivation WHERE id = 'global';
+        SELECT baseDeliveryFee || '|' || totalDeliveryFee || '|' || COALESCE(pricingRuleId,'NULL') || '|' || COALESCE(additionalParcelAmount,'NULL') || '|' || COALESCE(pricingParcelCount,'NULL') FROM ParcelLinkGroup WHERE id = 'legacy-group';
+        SELECT additionalParcelAmount || '|' || CAST(active AS INTEGER) FROM LinkedDeliveryPricingRule WHERE scope = 'COMPANY' AND version = 1;
+      `], { encoding: "utf8" }).trim().split("\n");
+      expect(migrationEvidence).toEqual([
+        "LEGACY",
+        "0",
+        "4000|6000|NULL|NULL|NULL",
+        "1000|1",
+      ]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
