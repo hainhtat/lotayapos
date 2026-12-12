@@ -23,9 +23,18 @@ describe("compensation persistence test database guard", () => {
       const url = pathToFileURL(join(directory, "compensation-foundation.db")).href;
       expect(assertCompensationFoundationTestDatabaseUrl(url)).toBe(url);
       expect(() => assertCompensationFoundationTestDatabaseUrl("postgresql://localhost/lotaya_test"))
-        .toThrow("isolated temporary SQLite file URL");
+        .toThrow("runner-owned schema in a localhost database ending in _test");
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  test("accepts only a runner-owned localhost PostgreSQL test schema", () => {
+    const valid = "postgresql://localhost/lotaya_test?schema=lotaya_compensation_foundation_a1b2&options=-c%20search_path%3Dlotaya_compensation_foundation_a1b2";
+    expect(assertCompensationFoundationTestDatabaseUrl(valid)).toBe(valid);
+    expect(() => assertCompensationFoundationTestDatabaseUrl("postgresql://localhost/lotaya_test"))
+      .toThrow("runner-owned schema");
+    expect(() => assertCompensationFoundationTestDatabaseUrl("postgresql://db.example/lotaya_test?schema=lotaya_compensation_foundation_a1b2&options=-c%20search_path%3Dlotaya_compensation_foundation_a1b2"))
+      .toThrow("runner-owned schema");
   });
 });

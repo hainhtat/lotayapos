@@ -14,6 +14,7 @@
     "lint": "eslint .",
     "test": "jest --runInBand",
     "test:compensation-foundation": "node scripts/test-compensation-foundation.mjs",
+    "test:compensation-foundation:postgresql": "node scripts/test-compensation-foundation-postgresql.mjs",
     "test:postgresql": "node scripts/test-postgresql.mjs",
     "test:integration": "jest --runInBand tests/health.test.ts tests/api-contract.test.ts tests/linked-parcels.test.ts tests/migration-upgrade.test.ts",
     "test:watch": "jest --watch",
