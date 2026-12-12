@@ -31,6 +31,9 @@ model User {
   riderCompensationRulesCreated RiderCompensationRule[] @relation("RiderCompensationRuleCreator")
   riderCompensationRulesUpdated RiderCompensationRule[] @relation("RiderCompensationRuleUpdater")
   riderCompensationRuleAudits RiderCompensationRuleAudit[] @relation("RiderCompensationRuleAuditActor")
+  compensationExceptionResolutions RiderCompensationException[] @relation("CompensationExceptionResolver")
+  compensationExceptionAudits RiderCompensationExceptionAudit[] @relation("CompensationExceptionAuditActor")
+  compensationPostingAttempts RiderCompensationPostingAttempt[] @relation("CompensationPostingAttemptActor")
   parcelFieldAudits  ParcelFieldAudit[]     @relation("ParcelFieldAuditActor")
   refreshTokens      RefreshToken[]
   createdAt          DateTime              @default(now())
@@ -77,6 +80,8 @@ model Rider {
   monthlySalary          Int                          @default(0) // integer MMK minor units; used for SALARY and SALARY_PLUS_PERCENTAGE
   variableCompensationEnabled Boolean                  @default(false)
   compensationRules      RiderCompensationRule[]
+  compensationEvents     RiderCompensationEvent[]
+  compensations          RiderCompensation[]
   parcels                Parcel[]
   settlements            Settlement[]
   receivableRecognitions RiderReceivableRecognition[]
@@ -97,6 +102,8 @@ model Hub {
   cashbookDays   CashbookDay[]
   expenses       ExpenseEntry[]
   linkedPricingRules LinkedDeliveryPricingRule[]
+  compensationEvents RiderCompensationEvent[]
+  compensations RiderCompensation[]
   createdAt      DateTime       @default(now())
 }
 
@@ -161,6 +168,8 @@ model Township {
   zones       Zone[]
   parcels     Parcel[]
   compensationRules RiderCompensationRule[]
+  compensationEvents RiderCompensationEvent[]
+  compensations RiderCompensation[]
   createdAt   DateTime @default(now())
 
   @@unique([districtId, nameEn])
@@ -203,6 +212,7 @@ model Batch {
   advancePaid Int        @default(0)
   automaticAccounting Boolean @default(false)
   compensationEngine String @default("LEGACY") // LEGACY | NEW; immutable through ordinary operations
+  compensationEvents RiderCompensationEvent[]
   creationKey String? @unique
   creationHash String?
   createdBy String?
@@ -387,6 +397,7 @@ model Parcel {
   fieldAudits            ParcelFieldAudit[]
   @@index([status, createdAt])
   ways                   DeliveryWay[]
+  compensationEvents    RiderCompensationEvent[]
   alerts                 Alert[]
   createdAt              DateTime            @default(now())
   updatedAt              DateTime            @updatedAt
@@ -414,6 +425,7 @@ model ParcelLinkGroup {
   additionalParcelAmount Int?
   pricingParcelCount Int?
   parcels          Parcel[]
+  compensationEvents RiderCompensationEvent[]
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 }
@@ -486,6 +498,7 @@ model RiderCompensationRule {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   audits RiderCompensationRuleAudit[]
+  earnings RiderCompensation[]
 
   @@unique([riderId, townshipId, version])
   @@index([riderId, townshipId, active, effectiveFrom, effectiveTo])
@@ -504,6 +517,152 @@ model RiderCompensationRuleAudit {
 
   @@index([ruleId, createdAt])
   @@index([actorId, createdAt])
+}
+
+// Compensation event identity and snapshots are foundation records only. Production delivery/posting does not use them in Phase 2A.
+model RiderCompensationEvent {
+  id                    String   @id @default(cuid())
+  eventKey              String   @unique
+  scope                 String   // PARCEL | LINK_GROUP
+  sourceEventReference  String
+  sourceReferencesJson String?
+  sourceParcelId        String?
+  sourceParcel          Parcel?  @relation(fields: [sourceParcelId], references: [id], onDelete: Restrict)
+  sourceWayId           String?
+  sourceWay             DeliveryWay? @relation(fields: [sourceWayId], references: [id], onDelete: Restrict)
+  linkGroupId           String?
+  linkGroup             ParcelLinkGroup? @relation(fields: [linkGroupId], references: [id], onDelete: Restrict)
+  batchId               String
+  batch                 Batch    @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  batchEngine           String   // immutable snapshot: LEGACY | NEW
+  completingRiderId     String?
+  completingRider       Rider?   @relation(fields: [completingRiderId], references: [id], onDelete: Restrict)
+  townshipId            String?
+  township              Township? @relation(fields: [townshipId], references: [id], onDelete: Restrict)
+  hubId                 String?
+  hub                   Hub?     @relation(fields: [hubId], references: [id], onDelete: Restrict)
+  eventAt               DateTime
+  businessDate          DateTime?
+  hubTimezone           String
+  status                String   @default("READY") // READY | BLOCKED | POSTED | FAILED
+  earning               RiderCompensation?
+  exceptions            RiderCompensationException[]
+  createdAt             DateTime @default(now())
+
+  @@index([batchId, businessDate])
+  @@index([completingRiderId, townshipId, businessDate])
+  @@index([scope, linkGroupId])
+  @@index([sourceParcelId])
+  @@index([sourceWayId])
+}
+
+model RiderCompensation {
+  id                     String   @id @default(cuid())
+  eventId                String   @unique
+  event                  RiderCompensationEvent @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  riderId                String
+  rider                  Rider    @relation(fields: [riderId], references: [id], onDelete: Restrict)
+  townshipId             String
+  township               Township @relation(fields: [townshipId], references: [id], onDelete: Restrict)
+  hubId                  String
+  hub                    Hub      @relation(fields: [hubId], references: [id], onDelete: Restrict)
+  businessDate           DateTime
+  ruleId                 String
+  rule                   RiderCompensationRule @relation(fields: [ruleId], references: [id], onDelete: Restrict)
+  ruleVersion            Int
+  method                 String   // PERCENTAGE | FIXED | HYBRID
+  fixedUnit              String?  // PER_DELIVERY | PER_PARCEL | BASE_PLUS_ADDITIONAL
+  percentageRateBps      Int?
+  baseAmount             Int?
+  additionalParcelAmount Int?
+  eligibleParcelCount    Int
+  feeSnapshot            Int
+  fixedComponent         Int
+  percentageComponent    Int
+  finalAmount            Int
+  roundingMethod         String
+  roundingEvidence       String   // provider-safe serialized integer evidence
+  postingStatus          String   @default("PENDING") // PENDING | POSTED | FAILED
+  journalEntryId         String?  @unique
+  journalEntry           JournalEntry? @relation("RiderCompensationJournal", fields: [journalEntryId], references: [id], onDelete: Restrict)
+  outbox                 RiderCompensationOutbox?
+  attempts               RiderCompensationPostingAttempt[]
+  createdAt              DateTime @default(now())
+
+  @@index([riderId, businessDate])
+  @@index([townshipId, businessDate])
+  @@index([postingStatus, createdAt])
+}
+
+model RiderCompensationException {
+  id                String   @id @default(cuid())
+  eventId           String
+  event             RiderCompensationEvent @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  type              String   // MISSING_RULE | AMBIGUOUS_RULE | INACTIVE_RULE | INVALID_RULE_PERIOD | MISSING_TOWNSHIP | MISSING_FEE_SNAPSHOT | COMPENSATION_EXCEEDS_FEE | LINKED_GROUP_INVALID | FEE_ALLOCATION_UNRESOLVED | CALCULATION_FAILED
+  status            String   @default("OPEN") // OPEN | ACKNOWLEDGED | RESOLVED
+  deduplicationKey  String   @unique
+  diagnosticDetails String?
+  resolvedById      String?
+  resolvedBy        User?    @relation("CompensationExceptionResolver", fields: [resolvedById], references: [id], onDelete: Restrict)
+  resolutionActorIdentity String?
+  resolvedAt        DateTime?
+  resolutionReason  String?
+  audits            RiderCompensationExceptionAudit[]
+  createdAt         DateTime @default(now())
+
+  @@index([status, type, createdAt])
+  @@index([eventId, createdAt])
+}
+
+model RiderCompensationExceptionAudit {
+  id             String   @id @default(cuid())
+  exceptionId    String
+  exception      RiderCompensationException @relation(fields: [exceptionId], references: [id], onDelete: Restrict)
+  actorId        String?
+  actor          User?    @relation("CompensationExceptionAuditActor", fields: [actorId], references: [id], onDelete: Restrict)
+  actorIdentity  String?  // e.g. a system worker identity when actorId is null
+  action         String   // OPENED | ACKNOWLEDGED | RESOLVED | REOPENED
+  reason         String?
+  createdAt      DateTime @default(now())
+
+  @@index([exceptionId, createdAt])
+  @@index([actorId, createdAt])
+}
+
+model RiderCompensationPostingAttempt {
+  id              String   @id @default(cuid())
+  earningId       String
+  earning         RiderCompensation @relation(fields: [earningId], references: [id], onDelete: Restrict)
+  attemptNumber   Int
+  status          String   // STARTED | POSTED | FAILED | ABANDONED
+  failureCode     String?
+  failureMessage  String?
+  workerIdentity  String?
+  actorId         String?
+  actor           User?    @relation("CompensationPostingAttemptActor", fields: [actorId], references: [id], onDelete: Restrict)
+  startedAt       DateTime @default(now())
+  completedAt     DateTime?
+  journalEntryId  String?  @unique
+  journalEntry    JournalEntry? @relation("RiderCompensationAttemptJournal", fields: [journalEntryId], references: [id], onDelete: Restrict)
+
+  @@unique([earningId, attemptNumber])
+  @@index([status, startedAt])
+}
+
+model RiderCompensationOutbox {
+  id              String   @id @default(cuid())
+  earningId       String   @unique
+  earning         RiderCompensation @relation(fields: [earningId], references: [id], onDelete: Restrict)
+  status          String   @default("PENDING") // PENDING | PROCESSING | COMPLETED | FAILED
+  availableAt     DateTime @default(now())
+  leaseExpiresAt  DateTime?
+  leaseToken      String?  @unique
+  attemptCount    Int      @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([status, availableAt])
+  @@index([status, leaseExpiresAt])
 }
 
 model PackageAssignment {
@@ -535,6 +694,7 @@ model DeliveryWay {
   outcome          String?
   startedAt        DateTime  @default(now())
   completedAt      DateTime?
+  compensationEvents RiderCompensationEvent[]
 }
 
 model StatusHistory {
@@ -573,6 +733,8 @@ model JournalEntry {
   hub          Hub           @relation(fields: [hubId], references: [id])
   lines        JournalLine[]
   expense      ExpenseEntry?
+  riderCompensation RiderCompensation? @relation("RiderCompensationJournal")
+  compensationPostingAttempts RiderCompensationPostingAttempt[] @relation("RiderCompensationAttemptJournal")
   osSettlement OsSettlement? @relation("OsSettlementJournal")
   createdAt    DateTime      @default(now())
 
