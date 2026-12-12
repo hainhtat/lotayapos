@@ -15,6 +15,8 @@ import { cutoverAdjustmentValidators, osAccountHistoryValidators, osAccountsVali
 import { osPendingReturnsValidators, receiveOsReturnValidators, receiveOsReturnsBulkValidators } from "../../validators/finance/os-returns.js";
 import { amendOsSettlementValidators, createOsSettlementValidators, editOsSettlementDraftValidators, osSettlementDetailValidators, osSettlementDraftListValidators, osSettlementListValidators, osSettlementPreviewValidators, reverseOsSettlementValidators, savedOsSettlementDraftListValidators, saveOsSettlementDraftValidators } from "../../validators/finance/os-settlement-routes.js";
 import { createLinkedPricingRuleValidators, linkedPricingRuleIdValidators } from "../../validators/finance/linked-delivery-pricing.js";
+import { createRiderCompensationRuleValidators, createRiderCompensationRuleVersionValidators, riderCompensationPreviewValidators, riderCompensationRuleIdValidators, riderCompensationRuleListValidators, riderIdValidators, setRiderVariableCompensationValidators } from "../../validators/finance/rider-compensation-rules.js";
+import { createRiderCompensationRule, createRiderCompensationRuleVersion, deactivateRiderCompensationRule, previewRiderCompensationRule, riderCompensationRuleHistory, riderCompensationRules, riderVariableCompensationHistory, setRiderVariableCompensation } from "../../controllers/finance.controller.js";
 
 export const financeRouter = Router();
 financeRouter.use("/os-history", osHistoryRouter);
@@ -30,6 +32,14 @@ financeRouter.post("/ledger/reversals", requireAuth, requireRoles("SUPERADMIN", 
 financeRouter.get("/linked-delivery-pricing-rules", requireAuth, requireRoles("SUPERADMIN", "FINANCE"), asyncHandler(linkedDeliveryPricingRules));
 financeRouter.post("/linked-delivery-pricing-rules", requireAuth, requireRoles("SUPERADMIN", "FINANCE"), createLinkedPricingRuleValidators, validation, asyncHandler(createLinkedDeliveryPricingRule));
 financeRouter.post("/linked-delivery-pricing-rules/:id/deactivate", requireAuth, requireRoles("SUPERADMIN", "FINANCE"), linkedPricingRuleIdValidators, validation, asyncHandler(deactivateLinkedDeliveryPricingRule));
+financeRouter.get("/rider-compensation-rules", requireAuth, requireRoles("SUPERADMIN", "FINANCE", "OPERATIONS_MANAGER", "AUDITOR"), riderCompensationRuleListValidators, validation, asyncHandler(riderCompensationRules));
+financeRouter.post("/rider-compensation-rules/preview", requireAuth, requireRoles("SUPERADMIN", "FINANCE", "OPERATIONS_MANAGER", "AUDITOR"), riderCompensationPreviewValidators, validation, asyncHandler(previewRiderCompensationRule));
+financeRouter.post("/rider-compensation-rules", requireAuth, requireRoles("SUPERADMIN", "FINANCE"), createRiderCompensationRuleValidators, validation, asyncHandler(createRiderCompensationRule));
+financeRouter.post("/rider-compensation-rules/:id/versions", requireAuth, requireRoles("SUPERADMIN", "FINANCE"), riderCompensationRuleIdValidators, createRiderCompensationRuleVersionValidators, validation, asyncHandler(createRiderCompensationRuleVersion));
+financeRouter.post("/rider-compensation-rules/:id/deactivate", requireAuth, requireRoles("SUPERADMIN", "FINANCE"), riderCompensationRuleIdValidators, validation, asyncHandler(deactivateRiderCompensationRule));
+financeRouter.get("/rider-compensation-rules/:id/history", requireAuth, requireRoles("SUPERADMIN", "FINANCE", "OPERATIONS_MANAGER", "AUDITOR"), riderCompensationRuleIdValidators, validation, asyncHandler(riderCompensationRuleHistory));
+financeRouter.patch("/rider-compensation-rules/riders/:riderId/variable-compensation", requireAuth, requireRoles("SUPERADMIN", "FINANCE", "OPERATIONS_MANAGER"), setRiderVariableCompensationValidators, validation, asyncHandler(setRiderVariableCompensation));
+financeRouter.get("/rider-compensation-rules/riders/:riderId/variable-compensation/history", requireAuth, requireRoles("SUPERADMIN", "FINANCE", "OPERATIONS_MANAGER", "AUDITOR"), riderIdValidators, validation, asyncHandler(riderVariableCompensationHistory));
 financeRouter.get("/os-accounts", requireAuth, requireRoles("SUPERADMIN", "FINANCE", "OPERATIONS_MANAGER", "AUDITOR"), osAccountsValidators, validation, asyncHandler(osAccounts));
 financeRouter.get("/os-accounts/:shopId/history", requireAuth, requireRoles("SUPERADMIN", "FINANCE", "OPERATIONS_MANAGER", "AUDITOR"), osAccountHistoryValidators, validation, asyncHandler(osAccountHistory));
 financeRouter.post("/os-accounts/cutover-adjustment", requireAuth, requireRoles("SUPERADMIN"), cutoverAdjustmentValidators, validation, asyncHandler(approveOsCutoverAdjustment));

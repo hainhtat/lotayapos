@@ -10,6 +10,7 @@ import * as osAccountService from "../services/os-account.service.js";
 import * as expenseService from "../services/finance/expenses.js";
 import * as cashbookPostingService from "../services/finance/cashbook-postings.js";
 import * as linkedPricingService from "../services/finance/linked-delivery-pricing.js";
+import * as riderCompensationRuleService from "../services/finance/rider-compensation-rules.js";
 
 const actor = (req: Parameters<RequestHandler>[0]) => ({ id: req.auth!.sub, role: req.auth!.role });
 
@@ -86,5 +87,13 @@ export const replaceOsPayment: RequestHandler = async (req, res) => res.status(2
 export const linkedDeliveryPricingRules: RequestHandler = async (req, res) => res.json({ success: true, data: await linkedPricingService.listLinkedDeliveryPricingRules(actor(req)) });
 export const createLinkedDeliveryPricingRule: RequestHandler = async (req, res) => res.status(201).json({ success: true, data: await linkedPricingService.createLinkedDeliveryPricingRule(req.body, actor(req)) });
 export const deactivateLinkedDeliveryPricingRule: RequestHandler = async (req, res) => res.json({ success: true, data: await linkedPricingService.deactivateLinkedDeliveryPricingRule(String(req.params.id), actor(req)) });
+export const riderCompensationRules: RequestHandler = async (req, res) => res.json({ success: true, data: await riderCompensationRuleService.listRiderCompensationRules({ riderId: typeof req.query.riderId === "string" ? req.query.riderId : undefined, townshipId: typeof req.query.townshipId === "string" ? req.query.townshipId : undefined, hubId: typeof req.query.hubId === "string" ? req.query.hubId : undefined, status: typeof req.query.status === "string" ? req.query.status : undefined }, actor(req)) });
+export const createRiderCompensationRule: RequestHandler = async (req, res) => res.status(201).json({ success: true, data: await riderCompensationRuleService.createRiderCompensationRule(req.body, actor(req)) });
+export const createRiderCompensationRuleVersion: RequestHandler = async (req, res) => res.status(201).json({ success: true, data: await riderCompensationRuleService.createRiderCompensationRuleVersion(String(req.params.id), req.body, actor(req)) });
+export const deactivateRiderCompensationRule: RequestHandler = async (req, res) => res.json({ success: true, data: await riderCompensationRuleService.deactivateRiderCompensationRule(String(req.params.id), actor(req)) });
+export const riderCompensationRuleHistory: RequestHandler = async (req, res) => res.json({ success: true, data: await riderCompensationRuleService.getRiderCompensationRuleHistory(String(req.params.id), actor(req)) });
+export const previewRiderCompensationRule: RequestHandler = async (req, res) => res.json({ success: true, data: await riderCompensationRuleService.previewRiderCompensationRule(req.body, actor(req)) });
+export const setRiderVariableCompensation: RequestHandler = async (req, res) => res.json({ success: true, data: await riderCompensationRuleService.setRiderVariableCompensation(String(req.params.riderId), req.body.enabled, actor(req)) });
+export const riderVariableCompensationHistory: RequestHandler = async (req, res) => res.json({ success: true, data: await riderCompensationRuleService.getRiderVariableCompensationHistory(String(req.params.riderId), actor(req)) });
 import { receiveOsReturnsBulk as receiveManyReturns } from "../services/finance/os-returns.js";
 export const receiveOsReturnsBulk: import("express").RequestHandler = async (req, res) => res.json({ success: true, data: await receiveManyReturns(req.body, { id: req.auth!.sub, role: req.auth!.role }) });

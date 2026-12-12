@@ -28,6 +28,9 @@ model User {
   userAuditsTargeted UserAdminAudit[]       @relation("UserAdminAuditTarget")
   linkedPricingRulesCreated LinkedDeliveryPricingRule[] @relation("LinkedPricingRuleCreator")
   linkedPricingAudits LinkedDeliveryPricingRuleAudit[] @relation("LinkedPricingAuditActor")
+  riderCompensationRulesCreated RiderCompensationRule[] @relation("RiderCompensationRuleCreator")
+  riderCompensationRulesUpdated RiderCompensationRule[] @relation("RiderCompensationRuleUpdater")
+  riderCompensationRuleAudits RiderCompensationRuleAudit[] @relation("RiderCompensationRuleAuditActor")
   parcelFieldAudits  ParcelFieldAudit[]     @relation("ParcelFieldAuditActor")
   refreshTokens      RefreshToken[]
   createdAt          DateTime              @default(now())
@@ -72,6 +75,8 @@ model Rider {
   payModel               String                       @default("PERCENTAGE") // PERCENTAGE | SALARY | SALARY_PLUS_PERCENTAGE
   commissionRateBps      Int                          @default(0) // daily % of delivery fees in basis points (4000 = 40%)
   monthlySalary          Int                          @default(0) // integer MMK minor units; used for SALARY and SALARY_PLUS_PERCENTAGE
+  variableCompensationEnabled Boolean                  @default(false)
+  compensationRules      RiderCompensationRule[]
   parcels                Parcel[]
   settlements            Settlement[]
   receivableRecognitions RiderReceivableRecognition[]
@@ -155,6 +160,7 @@ model Township {
   deliveryFee Int?
   zones       Zone[]
   parcels     Parcel[]
+  compensationRules RiderCompensationRule[]
   createdAt   DateTime @default(now())
 
   @@unique([districtId, nameEn])
@@ -446,6 +452,48 @@ model LinkedDeliveryPricingRuleAudit {
   rule LinkedDeliveryPricingRule @relation(fields: [ruleId], references: [id], onDelete: Restrict)
   actorId String
   actor User @relation("LinkedPricingAuditActor", fields: [actorId], references: [id], onDelete: Restrict)
+  action String
+  beforeJson String?
+  afterJson String?
+  createdAt DateTime @default(now())
+
+  @@index([ruleId, createdAt])
+  @@index([actorId, createdAt])
+}
+
+model RiderCompensationRule {
+  id String @id @default(cuid())
+  riderId String
+  rider Rider @relation(fields: [riderId], references: [id], onDelete: Restrict)
+  townshipId String
+  township Township @relation(fields: [townshipId], references: [id], onDelete: Restrict)
+  version Int
+  method String // PERCENTAGE | FIXED | HYBRID
+  fixedUnit String? // PER_DELIVERY | PER_PARCEL | BASE_PLUS_ADDITIONAL
+  baseAmount Int?
+  additionalParcelAmount Int?
+  percentageRateBps Int?
+  effectiveFrom DateTime
+  effectiveTo DateTime? // inclusive hub-local date, stored at its start boundary
+  active Boolean @default(true)
+  createdById String
+  createdBy User @relation("RiderCompensationRuleCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  updatedById String?
+  updatedBy User? @relation("RiderCompensationRuleUpdater", fields: [updatedById], references: [id], onDelete: Restrict)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  audits RiderCompensationRuleAudit[]
+
+  @@unique([riderId, townshipId, version])
+  @@index([riderId, townshipId, active, effectiveFrom, effectiveTo])
+}
+
+model RiderCompensationRuleAudit {
+  id String @id @default(cuid())
+  ruleId String
+  rule RiderCompensationRule @relation(fields: [ruleId], references: [id], onDelete: Restrict)
+  actorId String
+  actor User @relation("RiderCompensationRuleAuditActor", fields: [actorId], references: [id], onDelete: Restrict)
   action String
   beforeJson String?
   afterJson String?

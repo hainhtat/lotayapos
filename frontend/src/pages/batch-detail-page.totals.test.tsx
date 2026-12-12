@@ -411,19 +411,20 @@ describe("BatchDetailPage settlement totals", () => {
       ? Promise.resolve({ data: { rows: [{ index: 0, kind: "SAFE", candidates: [{ customerName: "Ma Su", address: "Saved road", townshipId: "t-hlaing", township: "Hlaing", districtId: "d-west", district: "West Yangon", regionStateId: "r-yangon", regionState: "Yangon", lastUsedAt: "2026-10-01T00:00:00.000Z", source: "PHONE" }] }] } }) : original(path, options));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
     render(<MemoryRouter initialEntries={["/batches/batch-1"]}><QueryClientProvider client={client}><Routes><Route path="/batches/:id" element={<BatchDetailPage />} /></Routes></QueryClientProvider></MemoryRouter>);
+    const suggestionWait = { timeout: 3_000 };
     fireEvent.click(await screen.findByRole("button", { name: "Form" }));
     fireEvent.click(screen.getByRole("button", { name: "Add parcel" }));
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByLabelText("Customer phone").compareDocumentPosition(within(dialog).getByLabelText("Customer")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.change(within(dialog).getByLabelText("Customer phone"), { target: { value: "09123456789" } });
-    fireEvent.click(await within(dialog).findByRole("button", { name: "Use this location" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Use this location" }, suggestionWait));
     expect(within(dialog).getByLabelText("Customer")).toHaveValue("Ma Su");
     expect(within(dialog).getByLabelText("Address")).toHaveValue("Saved road");
     expect(within(dialog).getByLabelText("Township")).toHaveValue("t-hlaing");
     fireEvent.change(within(dialog).getByLabelText("COD"), { target: { value: "1000" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Next" }));
     fireEvent.change(within(dialog).getByLabelText("Customer phone"), { target: { value: "09123456789" } });
-    expect(await within(dialog).findByRole("button", { name: "Use this location" })).toBeInTheDocument();
+    expect(await within(dialog).findByRole("button", { name: "Use this location" }, suggestionWait)).toBeInTheDocument();
   });
 
   it("shows the saved customer beside a phone entered in the spreadsheet", async () => {

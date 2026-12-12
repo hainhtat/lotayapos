@@ -1,7 +1,8 @@
 import type { RequestHandler } from "express";
 import * as service from "../services/master-data.service.js";
 const actor = (req: Parameters<RequestHandler>[0]) => ({ id: req.auth!.sub, role: req.auth!.role });
-export const list: RequestHandler = async (req,res) => res.json({success:true,data:await service.listMasterData(actor(req))});
+export const list: RequestHandler = async (req,res) => res.json({success:true,data:await service.listMasterData(actor(req), { includeRiders: req.query.includeRiders !== "false" })});
+export const listRiders: RequestHandler = async (req,res) => res.json({success:true,data:await service.listRiders({ page: Number(req.query.page ?? 1), pageSize: Number(req.query.pageSize ?? 20), search: typeof req.query.search === "string" ? req.query.search : undefined }, actor(req))});
 export const createHub: RequestHandler = async (req,res) => res.status(201).json({success:true,data:await service.createHub(req.body,actor(req))});
 export const createShop: RequestHandler = async (req,res) => res.status(201).json({success:true,data:await service.createShop(req.body,actor(req))});
 export const listShops: RequestHandler = async (req,res) => res.json({success:true,data:await service.listShops(actor(req))});
@@ -18,4 +19,5 @@ export const listDistricts:RequestHandler=async(req,res)=>res.json({success:true
 export const listTownships:RequestHandler=async(req,res)=>res.json({success:true,data:await service.listTownships(typeof req.query.districtId==="string"?req.query.districtId:undefined,actor(req))});
 export const listZones:RequestHandler=async(req,res)=>res.json({success:true,data:await service.listZones(String(req.query.townshipId),typeof req.query.hubId==="string"?req.query.hubId:undefined,actor(req))});
 export const updateTownshipDeliveryFees:RequestHandler=async(req,res)=>res.json({success:true,data:await service.updateTownshipDeliveryFees(req.body,actor(req))});
+export const updateTownshipDeliveryFeesIndividually:RequestHandler=async(req,res)=>res.json({success:true,data:await service.updateTownshipDeliveryFeesIndividually(req.body,actor(req))});
 export const importLocations:RequestHandler=async(req,res)=>res.status(201).json({success:true,data:await service.importLocations(req.body,actor(req))});

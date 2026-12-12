@@ -903,6 +903,208 @@ describe("protected API contracts", () => {
 
     expect(response.status).toBe(400);
     expect(response.body.error.code).toBe("VALIDATION_ERROR");
+    const prismaMax = await request(app)
+      .patch("/api/v1/master-data/locations/townships/delivery-fees")
+      .set("Authorization", `Bearer ${token("OPERATIONS_MANAGER")}`)
+      .send({ townshipIds: ["township-1"], deliveryFee: 2_147_483_648 });
+    expect(prismaMax.status).toBe(400);
+    expect(prismaMax.body.error.code).toBe("VALIDATION_ERROR");
+  });
+
+  test("searches riders by identity or hub and paginates without returning the full list", async () => {
+    const suffix = Date.now().toString();
+    const userIds = [`rider-search-a-${suffix}`, `rider-search-b-${suffix}`];
+    const riderIds = [`rider-search-row-a-${suffix}`, `rider-search-row-b-${suffix}`];
+    try {
+      for (let index = 0; index < userIds.length; index += 1) {
+        await prisma.user.create({ data: { id: userIds[index]!, name: `Rider Search Person ${suffix} ${index}`, username: `riderfind${suffix}${index}`, email: `rider-find-${suffix}-${index}@contract.test`, passwordHash: "test-only", role: "RIDER", hubId: "contract-hub" } });
+        await prisma.rider.create({ data: { id: riderIds[index]!, userId: userIds[index]!, hubId: "contract-hub", payModel: "PERCENTAGE", commissionRateBps: 4000 } });
+      }
+      const byUsername = await request(app).get(`/api/v1/master-data/riders?page=1&pageSize=1&search=riderfind${suffix}0`).set("Authorization", `Bearer ${token("SUPERADMIN")}`);
+      expect(byUsername.status).toBe(200);
+      expect(byUsername.body.data.items).toHaveLength(1);
+      expect(byUsername.body.data.items[0].user.username).toBe(`riderfind${suffix}0`);
+      const firstPage = await request(app).get(`/api/v1/master-data/riders?page=1&pageSize=1&search=${encodeURIComponent(`Rider Search Person ${suffix}`)}`).set("Authorization", `Bearer ${token("SUPERADMIN")}`);
+      const secondPage = await request(app).get(`/api/v1/master-data/riders?page=2&pageSize=1&search=${encodeURIComponent(`Rider Search Person ${suffix}`)}`).set("Authorization", `Bearer ${token("SUPERADMIN")}`);
+      expect(firstPage.body.data.pagination).toMatchObject({ page: 1, pageSize: 1, total: 2, totalPages: 2 });
+      expect(secondPage.body.data.pagination).toMatchObject({ page: 2, pageSize: 1, total: 2, totalPages: 2 });
+      expect(secondPage.body.data.items[0].id).not.toBe(firstPage.body.data.items[0].id);
+      const oversizedPage = await request(app).get("/api/v1/master-data/riders?page=100001&pageSize=1").set("Authorization", `Bearer ${token("SUPERADMIN")}`);
+      expect(oversizedPage.status).toBe(400);
+      expect(oversizedPage.body.error.code).toBe("VALIDATION_ERROR");
+      const byHub = await request(app).get("/api/v1/master-data/riders?page=1&pageSize=1&search=Contract%20Hub").set("Authorization", `Bearer ${token("SUPERADMIN")}`);
+      expect(byHub.body.data.pagination).toMatchObject({ page: 1, pageSize: 1, totalPages: expect.any(Number) });
+      expect(byHub.body.data.items).toHaveLength(1);
+      const unpagedMasterData = await request(app).get("/api/v1/master-data?includeRiders=false").set("Authorization", `Bearer ${token("SUPERADMIN")}`);
+      expect(unpagedMasterData.status).toBe(200);
+      expect(unpagedMasterData.body.data.riders).toEqual([]);
+    } finally {
+      await prisma.rider.deleteMany({ where: { id: { in: riderIds } } });
+      await prisma.user.deleteMany({ where: { id: { in: userIds } } });
+    }
+  });
+
+  test("saves individual township fee rows atomically as global delivery fees", async () => {
+    const suffix = Date.now().toString();
+    const regionId = `fee-region-${suffix}`;
+    const districtId = `fee-district-${suffix}`;
+    const townshipIds = [`fee-township-a-${suffix}`, `fee-township-b-${suffix}`];
+    await prisma.regionState.create({ data: { id: regionId, code: regionId, nameEn: `Fee Region ${suffix}`, nameMy: `Fees ${suffix}` } });
+    await prisma.district.create({ data: { id: districtId, code: districtId, regionStateId: regionId, nameEn: `Fee District ${suffix}`, nameMy: `Fees ${suffix}` } });
+    try {
+      await prisma.township.createMany({ data: townshipIds.map((id, index) => ({ id, code: id, districtId, nameEn: `Fee Township ${index} ${suffix}`, deliveryFee: 1000 })) });
+      const response = await request(app).patch("/api/v1/master-data/locations/townships/delivery-fees/bulk").set("Authorization", `Bearer ${token("OPERATIONS_MANAGER")}`).send({ rows: [
+        { townshipId: townshipIds[0], deliveryFee: 4500 },
+        { townshipId: townshipIds[1], deliveryFee: 5200 },
+      ] });
+      expect(response.status).toBe(200);
+      expect(response.body.data.map((township: { id: string; deliveryFee: number }) => [township.id, township.deliveryFee])).toEqual(expect.arrayContaining([[townshipIds[0], 4500], [townshipIds[1], 5200]]));
+
+      const tooLarge = await request(app).patch("/api/v1/master-data/locations/townships/delivery-fees/bulk").set("Authorization", `Bearer ${token("OPERATIONS_MANAGER")}`).send({ rows: [
+        { townshipId: townshipIds[0], deliveryFee: 2_147_483_648 },
+      ] });
+      expect(tooLarge.status).toBe(400);
+      expect(tooLarge.body.error.code).toBe("VALIDATION_ERROR");
+      expect(await prisma.township.findUnique({ where: { id: townshipIds[0] }, select: { deliveryFee: true } })).toEqual({ deliveryFee: 4500 });
+
+      const duplicate = await request(app).patch("/api/v1/master-data/locations/townships/delivery-fees/bulk").set("Authorization", `Bearer ${token("OPERATIONS_MANAGER")}`).send({ rows: [
+        { townshipId: townshipIds[0], deliveryFee: 1 }, { townshipId: townshipIds[0], deliveryFee: 2 },
+      ] });
+      expect(duplicate.status).toBe(400);
+      const missing = await request(app).patch("/api/v1/master-data/locations/townships/delivery-fees/bulk").set("Authorization", `Bearer ${token("OPERATIONS_MANAGER")}`).send({ rows: [
+        { townshipId: townshipIds[0], deliveryFee: 1 }, { townshipId: `missing-${suffix}`, deliveryFee: 2 },
+      ] });
+      expect(missing.status).toBe(404);
+      expect(await prisma.township.findUnique({ where: { id: townshipIds[0] }, select: { deliveryFee: true } })).toEqual({ deliveryFee: 4500 });
+    } finally {
+      await prisma.township.deleteMany({ where: { id: { in: townshipIds } } });
+      await prisma.district.delete({ where: { id: districtId } });
+      await prisma.regionState.delete({ where: { id: regionId } });
+    }
+  });
+
+  test("creates rider and initial township compensation rules atomically under Superadmin only", async () => {
+    const suffix = Date.now().toString();
+    const regionId = `rider-create-region-${suffix}`;
+    const districtId = `rider-create-district-${suffix}`;
+    const townshipIds = [`rider-create-township-a-${suffix}`, `rider-create-township-b-${suffix}`];
+    const username = `ridercreate${suffix}`;
+    const email = `rider-create-${suffix}@contract.test`;
+    const badUsername = `riderbadcreate${suffix}`;
+    const badEmail = `rider-bad-create-${suffix}@contract.test`;
+    const opUsername = `rideropcreate${suffix}`;
+    const opEmail = `rider-op-create-${suffix}@contract.test`;
+    const salaryUsername = `ridersalarycreate${suffix}`;
+    const salaryEmail = `rider-salary-create-${suffix}@contract.test`;
+    let riderId: string | undefined;
+    let opRiderId: string | undefined;
+    let salaryRiderId: string | undefined;
+    await prisma.regionState.create({ data: { id: regionId, code: regionId, nameEn: `Rider Create Region ${suffix}`, nameMy: "" } });
+    await prisma.district.create({ data: { id: districtId, code: districtId, regionStateId: regionId, nameEn: `Rider Create District ${suffix}`, nameMy: "" } });
+    try {
+      await prisma.township.createMany({ data: townshipIds.map((id, index) => ({ id, code: id, districtId, nameEn: `Rider Create Township ${index} ${suffix}`, deliveryFee: 4_000 })) });
+      const base = { name: `Rider Create ${suffix}`, username, email, password: "strong-password", hubId: "contract-hub", payModel: "PERCENTAGE", commissionRateBps: 4_000, monthlySalary: 0 };
+      const effectiveFrom = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+      const created = await request(app).post("/api/v1/master-data/riders").set("Authorization", `Bearer ${token("SUPERADMIN")}`).send({
+        ...base,
+        compensationRules: [
+          { townshipId: townshipIds[0], method: "PERCENTAGE", percentageRateBps: 5_000, effectiveFrom },
+          { townshipId: townshipIds[1], method: "FIXED", fixedUnit: "PER_DELIVERY", baseAmount: 2_000, effectiveFrom },
+        ],
+      });
+      expect(created.status).toBe(201);
+      riderId = created.body.data.id;
+      expect(created.body.data.compensationRules).toHaveLength(2);
+      expect(created.body.data.compensationRules).toEqual(expect.arrayContaining([
+        expect.objectContaining({ townshipId: townshipIds[0], method: "PERCENTAGE", percentageRateBps: 5_000, version: 1, createdById: "contract-superadmin" }),
+        expect.objectContaining({ townshipId: townshipIds[1], method: "FIXED", baseAmount: 2_000, version: 1, createdById: "contract-superadmin" }),
+      ]));
+      expect(await prisma.township.findUnique({ where: { id: townshipIds[0] }, select: { deliveryFee: true } })).toEqual({ deliveryFee: 4_000 });
+
+      const salaryCreated = await request(app).post("/api/v1/master-data/riders").set("Authorization", `Bearer ${token("SUPERADMIN")}`).send({
+        ...base, name: `Salary Rider ${suffix}`, username: salaryUsername, email: salaryEmail,
+        payModel: "SALARY", commissionRateBps: 0, monthlySalary: 100_000, variableCompensationEnabled: true,
+        compensationRules: [{ townshipId: townshipIds[0], method: "PERCENTAGE", percentageRateBps: 2_500, effectiveFrom }],
+      });
+      expect(salaryCreated.status).toBe(201);
+      salaryRiderId = salaryCreated.body.data.id;
+      expect(await prisma.rider.findUnique({ where: { id: salaryRiderId }, select: { payModel: true, variableCompensationEnabled: true } })).toEqual({ payModel: "SALARY", variableCompensationEnabled: true });
+      expect(await prisma.userAdminAudit.findFirst({ where: { targetUserId: salaryCreated.body.data.userId, action: "RIDER_VARIABLE_COMPENSATION_ENABLED" } })).toMatchObject({ actorId: "contract-superadmin" });
+
+      const opRules = await request(app).post("/api/v1/master-data/riders").set("Authorization", `Bearer ${token("OPERATIONS_MANAGER")}`).send({
+        ...base, username: `${username}op`, email: `op-${email}`, compensationRules: [],
+      });
+      expect(opRules.status).toBe(403);
+      const opCreated = await request(app).post("/api/v1/master-data/riders").set("Authorization", `Bearer ${token("OPERATIONS_MANAGER")}`).send({
+        ...base, username: opUsername, email: opEmail,
+      });
+      expect(opCreated.status).toBe(201);
+      opRiderId = opCreated.body.data.id;
+      expect(opCreated.body.data.compensationRules).toEqual([]);
+      const badFee = await request(app).post("/api/v1/master-data/riders").set("Authorization", `Bearer ${token("SUPERADMIN")}`).send({
+        ...base, username: badUsername, email: badEmail,
+        compensationRules: [{ townshipId: townshipIds[0], method: "FIXED", fixedUnit: "PER_DELIVERY", baseAmount: 4_001, effectiveFrom }],
+      });
+      expect(badFee.status).toBe(400);
+      expect(badFee.body.error.code).toBe("COMPENSATION_EXCEEDS_DELIVERY_FEE");
+      expect(await prisma.user.findFirst({ where: { OR: [{ email: badEmail }, { username: badUsername }] } })).toBeNull();
+      const badTownship = await request(app).post("/api/v1/master-data/riders").set("Authorization", `Bearer ${token("SUPERADMIN")}`).send({
+        ...base, username: badUsername, email: badEmail,
+        compensationRules: [{ townshipId: `missing-${suffix}`, method: "PERCENTAGE", percentageRateBps: 5_000, effectiveFrom }],
+      });
+      expect(badTownship.status).toBe(404);
+      expect(await prisma.user.findFirst({ where: { OR: [{ email: badEmail }, { username: badUsername }] } })).toBeNull();
+      const duplicateTownship = await request(app).post("/api/v1/master-data/riders").set("Authorization", `Bearer ${token("SUPERADMIN")}`).send({
+        ...base, username: badUsername, email: badEmail,
+        compensationRules: [
+          { townshipId: townshipIds[0], method: "PERCENTAGE", percentageRateBps: 5_000, effectiveFrom },
+          { townshipId: townshipIds[0], method: "FIXED", fixedUnit: "PER_DELIVERY", baseAmount: 1_000, effectiveFrom },
+        ],
+      });
+      expect(duplicateTownship.status).toBe(400);
+      expect(duplicateTownship.body.error.code).toBe("DUPLICATE_TOWNSHIP_RULE");
+      expect(await prisma.user.findFirst({ where: { OR: [{ email: badEmail }, { username: badUsername }] } })).toBeNull();
+      const auditFailureUsername = `riderruleaudit${suffix}`;
+      const auditFailureEmail = `rider-rule-audit-${suffix}@contract.test`;
+      const triggerName = `reject_rule_audit_${suffix}`;
+      await prisma.$executeRawUnsafe(`CREATE TRIGGER "${triggerName}" BEFORE INSERT ON "RiderCompensationRuleAudit" BEGIN SELECT RAISE(ABORT, 'test audit failure'); END`);
+      try {
+        const failedAudit = await request(app).post("/api/v1/master-data/riders").set("Authorization", `Bearer ${token("SUPERADMIN")}`).send({
+          ...base, username: auditFailureUsername, email: auditFailureEmail,
+          compensationRules: [{ townshipId: townshipIds[0], method: "PERCENTAGE", percentageRateBps: 5_000, effectiveFrom }],
+        });
+        expect(failedAudit.status).toBe(500);
+        expect(failedAudit.body.error.code).toBe("INTERNAL_ERROR");
+      } finally {
+        await prisma.$executeRawUnsafe(`DROP TRIGGER "${triggerName}"`);
+      }
+      expect(await prisma.user.findFirst({ where: { OR: [{ email: auditFailureEmail }, { username: auditFailureUsername }] } })).toBeNull();
+      expect(await prisma.rider.count({ where: { user: { username: auditFailureUsername } } })).toBe(0);
+    } finally {
+      if (riderId) {
+        const ruleIds = (await prisma.riderCompensationRule.findMany({ where: { riderId }, select: { id: true } })).map((rule) => rule.id);
+        await prisma.riderCompensationRuleAudit.deleteMany({ where: { ruleId: { in: ruleIds } } });
+        await prisma.riderCompensationRule.deleteMany({ where: { id: { in: ruleIds } } });
+        await prisma.rider.delete({ where: { id: riderId } });
+        await prisma.user.deleteMany({ where: { username: { in: [username, badUsername] } } });
+      }
+      if (opRiderId) {
+        await prisma.rider.delete({ where: { id: opRiderId } });
+        await prisma.user.delete({ where: { username: opUsername } });
+      }
+      if (salaryRiderId) {
+        const salaryRuleIds = (await prisma.riderCompensationRule.findMany({ where: { riderId: salaryRiderId }, select: { id: true } })).map((rule) => rule.id);
+        await prisma.riderCompensationRuleAudit.deleteMany({ where: { ruleId: { in: salaryRuleIds } } });
+        await prisma.riderCompensationRule.deleteMany({ where: { id: { in: salaryRuleIds } } });
+        const salaryRider = await prisma.rider.findUnique({ where: { id: salaryRiderId }, select: { userId: true } });
+        if (salaryRider) await prisma.userAdminAudit.deleteMany({ where: { targetUserId: salaryRider.userId } });
+        await prisma.rider.delete({ where: { id: salaryRiderId } });
+        await prisma.user.delete({ where: { username: salaryUsername } });
+      }
+      await prisma.township.deleteMany({ where: { id: { in: townshipIds } } });
+      await prisma.district.delete({ where: { id: districtId } });
+      await prisma.regionState.delete({ where: { id: regionId } });
+    }
   });
 
   test("validates parcel edits before persistence", async () => {

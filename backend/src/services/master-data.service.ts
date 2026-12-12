@@ -4,6 +4,7 @@ import { env } from "../config/env.js";
 import { ApiError } from "../utils/api-error.js";
 import { summarizeRiderOutstandingThroughDate } from "./finance/rider-settlements.js";
 import { accountRows } from "./os-account.service.js";
+import { assertTownshipFeesSafeForActiveRules, persistInitialRiderCompensationRules, validateInitialRiderCompensationRules, type InitialRiderCompensationRuleInput } from "./finance/rider-compensation-rules.js";
 
 type Actor = { id: string; role: string };
 
@@ -18,7 +19,7 @@ async function actorScope(actor: Actor) {
   return user;
 }
 
-export async function listMasterData(actor: Actor) {
+export async function listMasterData(actor: Actor, options: { includeRiders?: boolean } = {}) {
   const user = await actorScope(actor);
   if (!['SUPERADMIN','OPERATIONS_MANAGER','FINANCE','DISPATCHER'].includes(user.role)) throw new ApiError(403, "FORBIDDEN", "You may not view operational master data");
   const hubWhere = user.role === "SUPERADMIN" ? {} : { id: user.hubId ?? "__none__" };
@@ -26,9 +27,41 @@ export async function listMasterData(actor: Actor) {
     prisma.hub.findMany({ where: hubWhere, orderBy: { name: "asc" } }),
     prisma.onlineShop.findMany({ where: { active: true }, orderBy: { name: "asc" } }),
     prisma.zone.findMany({ where: user.role === "SUPERADMIN" ? {} : { hubId: user.hubId ?? "__none__" }, orderBy: { name: "asc" } }),
-    prisma.rider.findMany({ where: user.role === "SUPERADMIN" ? { user: { active: true } } : { hubId: user.hubId ?? "__none__", user: { active: true } }, include: { user: { select: { name: true, email: true } }, hub: { select: { name: true } } }, orderBy: { user: { name: "asc" } } }),
+    options.includeRiders === false ? Promise.resolve([]) : prisma.rider.findMany({ where: user.role === "SUPERADMIN" ? { user: { active: true } } : { hubId: user.hubId ?? "__none__", user: { active: true } }, include: { user: { select: { name: true, email: true, username: true } }, hub: { select: { name: true } } }, orderBy: { user: { name: "asc" } } }),
   ]);
   return { hubs, shops, zones, riders };
+}
+
+export async function listRiders(input: { page: number; pageSize: number; search?: string }, actor: Actor) {
+  const user = await actorScope(actor);
+  if (!["SUPERADMIN", "OPERATIONS_MANAGER", "FINANCE", "DISPATCHER"].includes(user.role)) throw new ApiError(403, "FORBIDDEN", "You may not view operational master data");
+  if (!Number.isInteger(input.page) || input.page < 1 || input.page > 100_000 || !Number.isInteger(input.pageSize) || input.pageSize < 1 || input.pageSize > 100) throw new ApiError(400, "VALIDATION_ERROR", "Rider pagination is outside the supported range");
+  const search = input.search?.trim();
+  const searchValues = search ? env.databaseProvider === "postgresql"
+    ? [search]
+    : [...new Set([search, search.toLowerCase(), search.toUpperCase(), search.charAt(0).toUpperCase() + search.slice(1).toLowerCase()])]
+    : [];
+  const where = {
+    ...(user.role === "SUPERADMIN" ? {} : { hubId: user.hubId ?? "__none__" }),
+    user: { is: { active: true } },
+    ...(search ? { OR: searchValues.flatMap((value) => [
+      { user: { is: { name: env.databaseProvider === "postgresql" ? { contains: value, mode: "insensitive" as const } : { contains: value } } } },
+      { user: { is: { username: env.databaseProvider === "postgresql" ? { contains: value, mode: "insensitive" as const } : { contains: value } } } },
+      { user: { is: { email: env.databaseProvider === "postgresql" ? { contains: value, mode: "insensitive" as const } : { contains: value } } } },
+      { hub: { is: { name: env.databaseProvider === "postgresql" ? { contains: value, mode: "insensitive" as const } : { contains: value } } } },
+    ]) } : {}),
+  };
+  const [total, items] = await Promise.all([
+    prisma.rider.count({ where }),
+    prisma.rider.findMany({
+      where,
+      include: { user: { select: { name: true, username: true, email: true } }, hub: { select: { name: true } } },
+      orderBy: [{ user: { name: "asc" } }, { id: "asc" }],
+      skip: (input.page - 1) * input.pageSize,
+      take: input.pageSize,
+    }),
+  ]);
+  return { items, pagination: { page: input.page, pageSize: input.pageSize, total, totalPages: Math.ceil(total / input.pageSize) } };
 }
 
 export async function createHub(input: { name: string }, actor: Actor) {
@@ -104,7 +137,7 @@ export function normalizeRiderPayFields(input: { payModel: string; commissionRat
 }
 
 export async function createRider(
-  input: { name: string; username: string; email: string; password: string; hubId: string; payModel: string; commissionRateBps: number; monthlySalary: number },
+  input: { name: string; username: string; email: string; password: string; hubId: string; payModel: string; commissionRateBps: number; monthlySalary: number; variableCompensationEnabled?: boolean; compensationRules?: InitialRiderCompensationRuleInput[] },
   actor: Actor,
 ) {
   const pay = normalizeRiderPayFields({
@@ -114,17 +147,40 @@ export async function createRider(
   });
   const user = await actorScope(actor);
   if (!['SUPERADMIN','OPERATIONS_MANAGER'].includes(user.role)) throw new ApiError(403, "FORBIDDEN", "You may not create riders");
+  if (input.compensationRules !== undefined && user.role !== "SUPERADMIN") throw new ApiError(403, "FORBIDDEN", "Only Superadmin may create a rider with initial compensation rules");
+  if (input.variableCompensationEnabled === true && (input.payModel !== "SALARY" || !input.compensationRules?.length)) throw new ApiError(400, "INVALID_VARIABLE_COMPENSATION_OPT_IN", "Variable compensation opt-in is only valid for a salary rider with initial township rules");
+  if (input.compensationRules?.length && input.payModel === "SALARY" && input.variableCompensationEnabled !== true) throw new ApiError(409, "SALARY_VARIABLE_COMPENSATION_DISABLED", "Explicitly enable variable compensation before configuring township rules for a salary-only rider");
   if (user.role !== "SUPERADMIN" && input.hubId !== user.hubId) throw new ApiError(403, "FORBIDDEN", "Hub is outside your scope");
   return prisma.$transaction(async (tx) => {
+    if (input.compensationRules !== undefined) {
+      const currentActor = await tx.user.findUnique({ where: { id: actor.id }, select: { role: true, active: true } });
+      if (!currentActor?.active || currentActor.role !== actor.role || currentActor.role !== "SUPERADMIN") throw new ApiError(403, "FORBIDDEN", "Only an active Superadmin may create a rider with initial compensation rules");
+    }
+    const validatedRules = input.compensationRules?.length
+      ? await validateInitialRiderCompensationRules(tx, input.compensationRules)
+      : [];
     const username = input.username.trim().toLowerCase();
     const existing = await tx.user.findFirst({ where: { OR: [{ email: input.email }, { username }] }, select: { id: true } });
     if (existing) throw new ApiError(409, "USER_EXISTS", "A user with that email or username already exists");
     const created = await tx.user.create({ data: { name: input.name, username, email: input.email, passwordHash: await bcrypt.hash(input.password, 12), role: "RIDER", hubId: input.hubId } });
-    return tx.rider.create({
-      data: { userId: created.id, hubId: input.hubId, ...pay },
+    const rider = await tx.rider.create({
+      data: { userId: created.id, hubId: input.hubId, ...pay, variableCompensationEnabled: input.variableCompensationEnabled ?? false },
       include: { user: { select: { name: true, email: true } }, hub: { select: { name: true } } },
     });
-  });
+    const compensationRules = validatedRules.length
+      ? await persistInitialRiderCompensationRules(tx, rider.id, validatedRules, actor)
+      : [];
+    if (input.variableCompensationEnabled === true) {
+      await tx.userAdminAudit.create({ data: {
+        action: "RIDER_VARIABLE_COMPENSATION_ENABLED",
+        actorId: actor.id,
+        targetUserId: created.id,
+        beforeJson: JSON.stringify({ riderId: rider.id, payModel: rider.payModel, variableCompensationEnabled: false }),
+        afterJson: JSON.stringify({ riderId: rider.id, payModel: rider.payModel, variableCompensationEnabled: true }),
+      } });
+    }
+    return { ...rider, compensationRules };
+  }, { isolationLevel: "Serializable" });
 }
 
 export async function updateRider(
@@ -218,16 +274,54 @@ export async function listZones(townshipId:string,hubId:string|undefined,actor:A
 export async function updateTownshipDeliveryFees(input: { townshipIds: string[]; deliveryFee: number }, actor: Actor) {
   const user = await actorScope(actor);
   if (!["SUPERADMIN", "OPERATIONS_MANAGER"].includes(user.role)) throw new ApiError(403, "FORBIDDEN", "You may not update delivery fees");
-  if (!Number.isInteger(input.deliveryFee) || input.deliveryFee < 0) throw new ApiError(400, "INVALID_DELIVERY_FEE", "Delivery fee must be a non-negative integer");
+  if (!Number.isInteger(input.deliveryFee) || input.deliveryFee < 0 || input.deliveryFee > 2_147_483_647) throw new ApiError(400, "INVALID_DELIVERY_FEE", "Delivery fee must be a non-negative whole MMK amount within the supported database range");
   const uniqueIds = [...new Set(input.townshipIds)];
   if (uniqueIds.length === 0) throw new ApiError(400, "VALIDATION_ERROR", "Select at least one township");
-  const existing = await prisma.township.findMany({ where: { id: { in: uniqueIds } }, select: { id: true } });
-  if (existing.length !== uniqueIds.length) throw new ApiError(404, "TOWNSHIP_NOT_FOUND", "One or more townships were not found");
-  await prisma.township.updateMany({ where: { id: { in: uniqueIds } }, data: { deliveryFee: input.deliveryFee } });
-  return prisma.township.findMany({ where: { id: { in: uniqueIds } }, include: { district: { include: { regionState: true } } }, orderBy: { nameEn: "asc" } });
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.township.findMany({ where: { id: { in: uniqueIds } }, select: { id: true } });
+    if (existing.length !== uniqueIds.length) throw new ApiError(404, "TOWNSHIP_NOT_FOUND", "One or more townships were not found");
+    await assertTownshipFeesSafeForActiveRules(tx, uniqueIds.map((townshipId) => ({ townshipId, deliveryFee: input.deliveryFee })), user.role);
+    await tx.township.updateMany({ where: { id: { in: uniqueIds } }, data: { deliveryFee: input.deliveryFee } });
+    return tx.township.findMany({ where: { id: { in: uniqueIds } }, include: { district: { include: { regionState: true } } }, orderBy: { nameEn: "asc" } });
+  }, { isolationLevel: "Serializable" });
+}
+
+export async function updateTownshipDeliveryFeesIndividually(input: { rows: Array<{ townshipId: string; deliveryFee: number }> }, actor: Actor) {
+  const user = await actorScope(actor);
+  if (!["SUPERADMIN", "OPERATIONS_MANAGER"].includes(user.role)) throw new ApiError(403, "FORBIDDEN", "You may not update delivery fees");
+  if (input.rows.length < 1 || input.rows.length > 500) throw new ApiError(400, "VALIDATION_ERROR", "Provide between 1 and 500 township fee rows");
+  const ids = input.rows.map((row) => row.townshipId);
+  if (new Set(ids).size !== ids.length) throw new ApiError(400, "DUPLICATE_TOWNSHIP", "Each township may appear only once");
+  if (input.rows.some((row) => !Number.isInteger(row.deliveryFee) || row.deliveryFee < 0 || row.deliveryFee > 2_147_483_647)) throw new ApiError(400, "INVALID_DELIVERY_FEE", "Delivery fees must be non-negative whole MMK amounts within the supported database range");
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.township.findMany({ where: { id: { in: ids } }, select: { id: true } });
+    if (existing.length !== ids.length) throw new ApiError(404, "TOWNSHIP_NOT_FOUND", "One or more townships were not found");
+    await assertTownshipFeesSafeForActiveRules(tx, input.rows, user.role);
+    for (const row of input.rows) {
+      await tx.township.update({ where: { id: row.townshipId }, data: { deliveryFee: row.deliveryFee } });
+    }
+    return tx.township.findMany({ where: { id: { in: ids } }, include: { district: { include: { regionState: true } } }, orderBy: { nameEn: "asc" } });
+  }, { isolationLevel: "Serializable" });
 }
 type LocationRow={regionCode:string;regionNameEn:string;regionNameMy:string;districtCode:string;districtNameEn:string;districtNameMy:string;townshipCode:string;townshipNameEn:string;townshipNameMy?:string;deliveryFee?:number|null};
-export async function importLocations(input:{source:string;version:string;rows:LocationRow[]},actor:Actor){const user=await actorScope(actor);if(user.role!=="SUPERADMIN")throw new ApiError(403,"FORBIDDEN","Only Superadmin may import locations");if(!/^MIMU/i.test(input.source))throw new ApiError(400,"UNVERIFIED_LOCATION_SOURCE","Location import source must identify the vetted MIMU dataset");return prisma.$transaction(async tx=>{for(const row of input.rows){const region=await tx.regionState.upsert({where:{code:row.regionCode},update:{nameEn:row.regionNameEn,nameMy:row.regionNameMy},create:{code:row.regionCode,nameEn:row.regionNameEn,nameMy:row.regionNameMy}});const district=await tx.district.upsert({where:{code:row.districtCode},update:{regionStateId:region.id,nameEn:row.districtNameEn,nameMy:row.districtNameMy},create:{code:row.districtCode,regionStateId:region.id,nameEn:row.districtNameEn,nameMy:row.districtNameMy}});await tx.township.upsert({where:{code:row.townshipCode},update:{districtId:district.id,nameEn:row.townshipNameEn,nameMy:row.townshipNameMy,...(row.deliveryFee!==undefined?{deliveryFee:row.deliveryFee}:{})},create:{code:row.townshipCode,districtId:district.id,nameEn:row.townshipNameEn,nameMy:row.townshipNameMy,deliveryFee:row.deliveryFee}});}const audit=await tx.locationImportAudit.create({data:{source:input.source,version:input.version,rowCount:input.rows.length,importedById:actor.id}});return {source:input.source,version:input.version,imported:input.rows.length,auditId:audit.id};});}
+export async function importLocations(input:{source:string;version:string;rows:LocationRow[]},actor:Actor){
+  const user=await actorScope(actor);
+  if(user.role!=="SUPERADMIN")throw new ApiError(403,"FORBIDDEN","Only Superadmin may import locations");
+  if(!/^MIMU/i.test(input.source))throw new ApiError(400,"UNVERIFIED_LOCATION_SOURCE","Location import source must identify the vetted MIMU dataset");
+  if(input.rows.some((row)=>row.deliveryFee!=null&&(!Number.isInteger(row.deliveryFee)||row.deliveryFee<0||row.deliveryFee>2_147_483_647)))throw new ApiError(400,"INVALID_DELIVERY_FEE","Delivery fees must be non-negative whole MMK amounts within the supported database range");
+  return prisma.$transaction(async tx=>{
+    const existingTownships=await tx.township.findMany({where:{code:{in:input.rows.map((row)=>row.townshipCode)}},select:{id:true,code:true}});
+    const existingByCode=new Map(existingTownships.map((township)=>[township.code,township.id]));
+    await assertTownshipFeesSafeForActiveRules(tx,input.rows.flatMap((row)=>row.deliveryFee!==undefined&&existingByCode.has(row.townshipCode)?[{townshipId:existingByCode.get(row.townshipCode)!,deliveryFee:row.deliveryFee}]:[]),user.role);
+    for(const row of input.rows){
+      const region=await tx.regionState.upsert({where:{code:row.regionCode},update:{nameEn:row.regionNameEn,nameMy:row.regionNameMy},create:{code:row.regionCode,nameEn:row.regionNameEn,nameMy:row.regionNameMy}});
+      const district=await tx.district.upsert({where:{code:row.districtCode},update:{regionStateId:region.id,nameEn:row.districtNameEn,nameMy:row.districtNameMy},create:{code:row.districtCode,regionStateId:region.id,nameEn:row.districtNameEn,nameMy:row.districtNameMy}});
+      await tx.township.upsert({where:{code:row.townshipCode},update:{districtId:district.id,nameEn:row.townshipNameEn,nameMy:row.townshipNameMy,...(row.deliveryFee!==undefined?{deliveryFee:row.deliveryFee}:{})},create:{code:row.townshipCode,districtId:district.id,nameEn:row.townshipNameEn,nameMy:row.townshipNameMy,deliveryFee:row.deliveryFee}});
+    }
+    const audit=await tx.locationImportAudit.create({data:{source:input.source,version:input.version,rowCount:input.rows.length,importedById:actor.id}});
+    return {source:input.source,version:input.version,imported:input.rows.length,auditId:audit.id};
+  },{isolationLevel:"Serializable"});
+}
 
 export async function dashboardOverview(actor: Actor) {
   const user = await actorScope(actor);

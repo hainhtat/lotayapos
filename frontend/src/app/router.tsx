@@ -13,6 +13,7 @@ const OperationsReturnsPage = lazy(() => import("@/pages/operations-returns-page
 const OperationsReviewPage = lazy(() => import("@/pages/operations-review-page").then((module) => ({ default: module.OperationsReviewPage })));
 const BatchesPage = lazy(() => import("@/pages/batches-page").then((module) => ({ default: module.BatchesPage })));
 const FinancePage = lazy(() => import("@/pages/finance-page").then((module) => ({ default: module.FinancePage })));
+const RiderCompensationRulesPage = lazy(() => import("@/pages/rider-compensation-rules-page").then((module) => ({ default: module.RiderCompensationRulesPage })));
 const SettingsPage = lazy(() => import("@/pages/settings-page").then((module) => ({ default: module.SettingsPage })));
 const ReportsPage = lazy(() => import("@/pages/reports-page").then((module) => ({ default: module.ReportsPage })));
 const ProfilePage = lazy(() => import("@/pages/profile-page").then((module) => ({ default: module.ProfilePage })));
@@ -72,6 +73,7 @@ export const router = createBrowserRouter([
           { path: "finance/settlements", element: lazyElement(<FinancePage />) },
           { path: "finance/transactions", element: lazyElement(<FinancePage />) },
           { path: "finance/expenses", element: lazyElement(<FinancePage />) },
+          { path: "finance/rider-compensation-rules", element: lazyElement(<RiderCompensationRulesPage />) },
           { path: "reports", element: lazyElement(<ReportsPage />) },
           { path: "settings", element: <Navigate to="/settings/locations" replace /> },
           { path: "settings/locations", element: lazyElement(<SettingsPage section="locations" />) },
