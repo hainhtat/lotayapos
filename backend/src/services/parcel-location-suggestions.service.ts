@@ -23,12 +23,15 @@ export function normalizeCustomerText(value?: string | null) {
   return (value ?? "").normalize("NFKC").toLocaleLowerCase("en").replace(/[\p{P}\p{S}\s]+/gu, " ").trim();
 }
 
+function customerPhoneKeys(value?: string | null) {
+  return [...new Set((value ?? "").split(/[\/,;|]/u).map(normalizeCustomerPhone).filter(phone => phone.length >= 7))];
+}
+
 export function classifyLocationSuggestions(rows: LocationDraftRow[], history: HistoryRow[]) {
   const byPhone = new Map<string, HistoryRow[]>();
   const byNameAddress = new Map<string, HistoryRow[]>();
   for (const item of history) {
-    const phone = normalizeCustomerPhone(item.customerPhone);
-    if (phone.length >= 7) {
+    for (const phone of customerPhoneKeys(item.customerPhone)) {
       const matches = byPhone.get(phone) ?? [];
       matches.push(item);
       byPhone.set(phone, matches);
@@ -39,8 +42,7 @@ export function classifyLocationSuggestions(rows: LocationDraftRow[], history: H
     byNameAddress.set(nameAddress, matches);
   }
   return rows.map((row, index) => {
-    const phone = normalizeCustomerPhone(row.customerPhone);
-    const phoneMatches = phone.length >= 7 ? byPhone.get(phone) ?? [] : [];
+    const phoneMatches = [...new Set(customerPhoneKeys(row.customerPhone).flatMap(phone => byPhone.get(phone) ?? []))];
     const fallbackKey = `${normalizeCustomerText(row.customerName)}|${normalizeCustomerText(row.address)}`;
     const fallback = phoneMatches.length || !normalizeCustomerText(row.customerName) || !normalizeCustomerText(row.address)
       ? [] : byNameAddress.get(fallbackKey) ?? [];

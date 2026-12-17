@@ -1,7 +1,7 @@
 import { useState, type Dispatch, type SetStateAction } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import type { LocationSuggestion, LocationSuggestionCandidate, ManifestPreview, ParcelRow } from "./batch-detail-types";
+import type { LocationSuggestion, LocationSuggestionCandidate, ManifestPreview, ManifestPreviewRow, ParcelRow } from "./batch-detail-types";
 import { getLocationSuggestions, previewBatchManifest } from "./batch-detail-api";
 import { isParcelRowBlank, normalizeManifestRow } from "./parcel-draft-rules";
 
@@ -28,10 +28,16 @@ export function useManifestImport(batchId: string, setRows: Dispatch<SetStateAct
     const candidate = suggestion.candidates[0]!;
     return { ...row, address: row.address.trim() || candidate.address, townshipId: candidate.townshipId, districtId: candidate.districtId, regionStateId: candidate.regionStateId };
   }) }));
-  const applyPreview = () => {
+  const applyPreview = (reviewedRows: ManifestPreviewRow[]) => {
     if (!preview) return;
-    setRows((current) => [...current.filter((row) => !isParcelRowBlank(row)), ...preview.rows.map(normalizeManifestRow)]);
-    setMessage(t("manifestDraftApplied", { count: preview.rows.length }));
+    setRows((current) => [...current.filter((row) => !isParcelRowBlank(row)), ...reviewedRows.map((row) => ({
+      ...normalizeManifestRow(row), manifestImported: true,
+      ...(row.evidence ? { manifestSource: { ...row.evidence, fingerprint: preview.fingerprint } } : {}),
+    }))]);
+    if (preview.fingerprint) {
+      try { sessionStorage.setItem(`manifest-applied:${batchId}:${preview.fingerprint}`, "1"); } catch { /* storage unavailable */ }
+    }
+    setMessage(t("manifestDraftApplied", { count: reviewedRows.length }));
     setPreview(null); setSuggestions([]); setIgnored([]);
   };
   return { preview, suggestions, suggestionPending: lookup.isPending, suggestionError, retrySuggestions: () => { if (preview) lookup.mutate(preview); }, ignored, ignoreSuggestion: (index: number) => setIgnored((current) => [...current, index]), applyCandidate, applySafe, upload, applyPreview, clearPreview: () => { setPreview(null); setSuggestions([]); setIgnored([]); } };

@@ -1,11 +1,13 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prisma } from "../config/database.js";
 import { ApiError } from "../utils/api-error.js";
-import { MAX_MANIFEST_ROWS, parseDeliveryManifestItems, parseDeliveryManifestText } from "../utils/manifest-text-parser.js";
+import { MAX_MANIFEST_ROWS, myanmarDigitsToAscii } from "../utils/manifest-text-parser.js";
+import { parseStructuredManifest } from "../utils/manifest-structured-parser.js";
 import { extractPdfTextItems, itemsHaveReadableText } from "../utils/pdf-text.js";
+import { manifestIdentityFromAudit, manifestSourceIdentity } from "../utils/manifest-source.js";
 
 export { parseDeliveryManifestText } from "../utils/manifest-text-parser.js";
 
@@ -18,6 +20,18 @@ type Actor = { id: string; role: string };
 let activeExtractions = 0;
 const actorAttempts = new Map<string, number[]>();
 const MAX_CONCURRENT_EXTRACTIONS = 2;
+
+export function manifestDeclarations(items: Array<{ str: string }>) {
+  const text = myanmarDigitsToAscii(items.map((item) => item.str).join(" ").slice(0, 8000));
+  const count = /\b(\d{1,5})\s+orders?\b/i.exec(text);
+  const codTotal = /\b(?:total\s+cod|cod\s+total)\s*:\s*([\d,]+)\s*MMK\b/i.exec(text);
+  const total = codTotal ?? /\btotal\s*:\s*([\d,]+)\s*MMK\b/i.exec(text);
+  return {
+    declaredCount: count ? Number(count[1]) : null,
+    declaredTotal: total ? Number(total[1]!.replace(/,/g, "")) : null,
+    totalKind: codTotal ? "COD" as const : total ? "UNSPECIFIED" as const : null,
+  };
+}
 
 function acquireExtraction(actorId: string) {
   const now = Date.now();
@@ -58,20 +72,45 @@ export async function previewManifestPdf(batchId: string, pdf: Buffer, actor: Ac
     if (!itemsHaveReadableText(extracted.items)) {
       throw new ApiError(422, "OCR_REQUIRED", "This appears to be a scanned PDF. OCR is required; no customer data was transmitted or guessed.");
     }
-    const parsed = parseDeliveryManifestItems(extracted.items);
+    let parsed;
+    try { parsed = parseStructuredManifest(extracted.items); }
+    catch { throw new ApiError(422, "AMBIGUOUS_MANIFEST_ROWS", "The PDF row boundaries are ambiguous; use the editable import grid."); }
     if (!parsed.length) throw new ApiError(422, "MANIFEST_FORMAT_UNRECOGNIZED", "No manifest rows could be recognized. Review the PDF columns or use the editable paste grid.");
+    const existing = await prisma.parcel.findMany({
+      where: { batchId, status: { not: "VOIDED" } },
+      select: { orderId: true, customerName: true, address: true, codAmount: true },
+    });
+    const identity = (row: { orderId?: string | null; customerName: string; address: string; codAmount: number | null }) =>
+      JSON.stringify([row.orderId ?? "", row.customerName.trim(), row.address.trim(), row.codAmount]);
+    const existingKeys = new Set(existing.map(identity));
+    const fingerprint = createHash("sha256").update(pdf).digest("hex");
+    const audits = await prisma.parcelFieldAudit.findMany({
+      where: { parcel: { batchId, status: { not: "VOIDED" } } }, select: { afterJson: true },
+    });
+    const existingSources = new Set(audits.map((audit) => manifestIdentityFromAudit(audit.afterJson)).filter(Boolean));
     const rows = parsed.map((row) => ({
       ...row,
-      orderId: row.reference,
+      // Only the confirmed issuer/layout maps No. to the existing parcel orderId.
+      orderId: row.orderId,
       customerPhone: row.phone ?? "",
       townshipId: "",
       districtId: "",
       regionStateId: "",
       zoneId: "",
       confidence: 0.55,
-      warnings: [...(!row.phone ? ["PHONE_MISSING"] : []), "TOWNSHIP_NOT_MATCHED"],
+      warnings: [...(!row.phone ? ["PHONE_MISSING"] : []), "TOWNSHIP_NOT_MATCHED",
+        ...(existingKeys.has(identity(row)) || existingSources.has(manifestSourceIdentity({ fingerprint, reference: row.reference })) ? ["POSSIBLE_EXISTING_PARCEL"] : []),
+        ...( /[\u1000-\u109f]/u.test(row.customerName + row.address) && /[A-Za-z#<=>;]/u.test(row.address) ? ["CHECK_MYANMAR_TEXT"] : [])],
     }));
-    return { rows, pageCount: extracted.pageCount, truncated: parsed.length >= MAX_MANIFEST_ROWS, extraction: "LOCAL_TEXT" as const, saved: false };
+    return {
+      rows, pageCount: extracted.pageCount, truncated: parsed.length >= MAX_MANIFEST_ROWS,
+      extraction: "LOCAL_TEXT" as const, saved: false,
+      reconciliation: { ...manifestDeclarations(extracted.items), extractedCount: rows.length,
+        validatedCount: rows.filter((row) => row.customerName.trim() && row.address.trim() && row.codAmount !== null).length,
+        extractedTotal: rows.reduce((sum, row) => sum + (row.codAmount ?? 0), 0),
+        missingAmountCount: rows.filter((row) => row.codAmount === null).length },
+      fingerprint,
+    };
   } finally {
     if (work) await rm(work, { recursive: true, force: true });
     release();

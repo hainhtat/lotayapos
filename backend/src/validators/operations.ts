@@ -48,6 +48,7 @@ export const bulkParcelCreateValidation = [
   body("parcels.*.address").isString().trim().notEmpty(),
   body("parcels.*.codAmount").isInt({min:0}).toInt(),
   body("parcels.*.townshipId").isString().trim().notEmpty(),
+  body("parcels.*.manifestImported").optional().isBoolean().toBoolean(),
   body("parcels.*.zoneId").optional().isString().trim().notEmpty(),
 ];
 

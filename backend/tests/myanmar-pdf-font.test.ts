@@ -13,7 +13,7 @@ function u32(value: number) {
   return result;
 }
 
-function makeFormat4MyanmarFont() {
+function makeFormat4MyanmarFont(glyph = "medial_ha_u") {
   const psName = Buffer.from("ABCDEF+NotoSansMyanmar-Regular", "utf16le").swap16();
   const name = Buffer.concat([
     u16(0), u16(1), u16(18),
@@ -21,7 +21,7 @@ function makeFormat4MyanmarFont() {
     psName,
   ]);
 
-  const glyphName = Buffer.from("medial_ha_u", "latin1");
+  const glyphName = Buffer.from(glyph, "latin1");
   const post = Buffer.concat([
     Buffer.from([0x00, 0x02, 0x00, 0x00]), Buffer.alloc(28),
     u16(2), u16(0), u16(258), Buffer.from([glyphName.length]), glyphName,
@@ -62,6 +62,14 @@ function makeIndirectFontPdf(font: Buffer) {
 }
 
 describe("Myanmar PDF identity-encoding repair", () => {
+  test.each([
+    ["_tall_aa_asat", "ါ်"],
+    ["medial_wa_dot", "ွ့"],
+    ["medial_ra.w2", "ြ"],
+  ])("decodes the embedded %s glyph", (glyph, expected) => {
+    const fonts = myanmarFontRepairs(makeIndirectFontPdf(makeFormat4MyanmarFont(glyph)));
+    expect(repairPdfText(";", "NotoSansMyanmar-Regular", fonts)).toBe(expected);
+  });
   const map = new Map<number, string>([
     [0x23, "ွှ"],
     [0x36, "္မ"],

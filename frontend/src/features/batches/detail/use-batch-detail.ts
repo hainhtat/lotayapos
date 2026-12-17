@@ -39,8 +39,19 @@ export function useBatchDetail({ id, editing, editForm, setEditing, setRows, set
   });
   const save = useMutation({
     mutationFn: (entries: Entry[]) => saveBatchParcels(id, entries),
-    onSuccess: async (_data, entries) => {
-      setMessage(t("parcelsSaved", { count: entries.length }));
+    onSuccess: async (response, entries) => {
+      if (!Array.isArray(response?.data) || response.data.length !== entries.length) {
+        setMessage(t("manifestSaveCountMismatch"));
+        await invalidateParcelViews();
+        return;
+      }
+      const files = new Map<string, number>();
+      for (const { row } of entries) {
+        const fingerprint = row.manifestSource?.fingerprint;
+        if (fingerprint) files.set(fingerprint, (files.get(fingerprint) ?? 0) + 1);
+      }
+      const summary = [...files].map(([fingerprint, count]) => `${fingerprint.slice(0, 8)} · ${count}`).join(" / ");
+      setMessage(t("parcelsSaved", { count: response.data.length }) + (summary ? ` ${t("manifestSavedFiles", { summary })}` : ""));
       setRows((current) => current.map((row, index) => {
         const saved = entries.find((entry) => entry.index === index);
         return saved && saved.row === row ? blank() : row;

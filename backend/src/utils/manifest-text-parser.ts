@@ -1,6 +1,6 @@
 export const MAX_MANIFEST_ROWS = 500;
 export type ParsedManifestLine = { reference?: string; customerName: string; address: string; phone?: string; codAmount: number; sourcePage: number };
-export type PdfTextItem = { str: string; x: number; y: number; page: number };
+export type PdfTextItem = { str: string; x: number; y: number; page: number; width?: number; rawStr?: string };
 
 const MYANMAR_DIGIT_OFFSET = "၀".charCodeAt(0);
 

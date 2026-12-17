@@ -56,6 +56,8 @@ export type Batch = {
 };
 
 export type ParcelRow = {
+  manifestImported?: boolean;
+  manifestSource?: ManifestSource;
   orderId: string;
   customerName: string;
   address: string;
@@ -66,7 +68,18 @@ export type ParcelRow = {
   customerPhone: string;
   codAmount: string;
 };
-export type ManifestPreviewRow = ParcelRow & { sourcePage: number; confidence: number; warnings: string[] };
-export type ManifestPreview = { rows: ManifestPreviewRow[]; pageCount: number; truncated: boolean; extraction: "LOCAL_TEXT"; saved: false };
+export type ManifestField = "identity" | "customerName" | "phone" | "address" | "codAmount";
+export type ManifestSource = {
+  reference: string; sourcePages: number[]; sourceText: string; rawText: string;
+  fieldConfidence: Record<ManifestField, "high" | "review" | "missing">;
+  amountKind: "COD" | "UNSPECIFIED"; amountInterpretation?: "COD" | "MANUAL"; fingerprint?: string; reviewedFields?: ManifestField[];
+  sourceTrackingNumber?: string;
+  sourcePage?: number; sourceRowIndex?: number;
+};
+export type ManifestPreviewRow = ParcelRow & { sourcePage: number; confidence: number; warnings: string[]; evidence?: ManifestSource };
+export type ManifestPreview = { rows: ManifestPreviewRow[]; pageCount: number; truncated: boolean; extraction: "LOCAL_TEXT"; saved: false;
+  reconciliation?: { declaredCount: number | null; declaredTotal: number | null; totalKind?: "COD" | "UNSPECIFIED" | null; extractedCount: number; validatedCount: number; extractedTotal: number; missingAmountCount?: number };
+  fingerprint?: string;
+};
 export type LocationSuggestionCandidate = { customerName: string; address: string; townshipId: string; township: string; districtId: string; district: string; regionStateId: string; regionState: string; lastUsedAt: string; source: "PHONE" | "NAME_ADDRESS" };
 export type LocationSuggestion = { index: number; kind: "SAFE" | "MULTIPLE" | "CONFLICT" | "NAME_ADDRESS" | "NONE"; candidates: LocationSuggestionCandidate[] };

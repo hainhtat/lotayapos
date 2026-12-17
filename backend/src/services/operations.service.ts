@@ -13,6 +13,7 @@ import { businessDateUtcBoundary, nextCalendarDate } from "../utils/business-dat
 import { threeDaysInHandSnapshot } from "../utils/parcel-age.js";
 import { groupManifestParcels, manifestFeeTotal, riderManifestMoney, type LinkedManifestParcel } from "../utils/manifest-presentation.js";
 import { isDateChangeReason } from "../domain/exception-reasons.js";
+import { manifestIdentityFromAudit, manifestSourceIdentity, validatedManifestSource } from "../utils/manifest-source.js";
 
 export type FundingWallet = "CASH" | "KBZ_PAY" | "WAVE_PAY";
 const walletAccounts: Record<FundingWallet, string> = { CASH: "WALLET_CASH", KBZ_PAY: "WALLET_KBZ_PAY", WAVE_PAY: "WALLET_WAVE_PAY" };
@@ -341,7 +342,7 @@ export async function getBatchDetail(id:string,actor:BatchActor){
   return {...batch,totalCod,advancePostedAmount,advancePayments,deliveryFeeCredit,availableOsCredit,expectedOsCreditApplied,expectedOutstanding:Math.max(0,totalCod-batch.advancePaid-expectedOsCreditApplied),expectedCarryForwardCredit:Math.max(0,batch.advancePaid-totalCod),osCreditAvailable:account?.creditAvailable ?? 0,osAdvanceCreditApplied:account?.advanceCreditApplied ?? 0,returnedCod,remainingToOs:balanceError?null:remainingToOs,balanceError,paymentPaid:account?.paymentPaid??0,historicalSettledAmount:account?.historicalSettledAmount??0,openingAdjustment:account?.openingAdjustment??0,threeDaysInHand:threeDaysInHandSnapshot(batch.parcels),nextTrackingSequence:await nextTrackingSequenceStart()};
 }
 
-type NewParcelInput = { trackingNumber?: string; orderId?: string | null; customerName: string; customerPhone?: string; address: string; codAmount: number; townshipId: string; zoneId?: string };
+type NewParcelInput = { trackingNumber?: string; orderId?: string | null; customerName: string; customerPhone?: string; address: string; codAmount: number; townshipId: string; zoneId?: string; manifestImported?: boolean; manifestSource?: unknown };
 
 export async function createBatch(input: { shopId: string; pickupDate: string; batchName: string; advancePaid: number; hubId?: string; wallets?: { cash: number; kbzPay: number; wavePay: number }; idempotencyKey?: string }, actor: BatchActor) {
   const pickupDate = new Date(input.pickupDate);
@@ -391,7 +392,12 @@ export async function createBatch(input: { shopId: string; pickupDate: string; b
   }
 }
 
-export async function bulkCreateParcels(batchId:string,input:{parcels:NewParcelInput[]},actor:BatchActor){
+export async function bulkCreateParcels(batchId:string,input:{parcels:NewParcelInput[]},actor:BatchActor, hooks?: { before: (tx: Prisma.TransactionClient) => Promise<void>; after: (tx: Prisma.TransactionClient, parcels: Array<{ id: string; trackingNumber: string }>) => Promise<void>; draftAcceptance?: Array<{ documentCod: boolean; optionalPhone: boolean }> }){
+  const sources = input.parcels.map((parcel) => {
+    if (parcel.manifestSource === undefined) return null;
+    if (!parcel.manifestImported) throw new ApiError(400, "INVALID_MANIFEST_SOURCE", "Source evidence requires a manifest import");
+    return validatedManifestSource(parcel.manifestSource, hooks?.draftAcceptance?.[input.parcels.indexOf(parcel)]);
+  });
   const user=await prisma.user.findUnique({where:{id:actor.id},select:{active:true,role:true,hubId:true}});
   if(!user?.active||user.role!==actor.role||!["SUPERADMIN","OPERATIONS_MANAGER","DISPATCHER"].includes(user.role)) throw new ApiError(403,"FORBIDDEN","You may not add parcels");
   const batch=await prisma.batch.findFirst({where:{id:batchId,...(user.role==="SUPERADMIN"?{}:{hubId:user.hubId})},select:{id:true,hubId:true,finalizedAt:true,automaticAccounting:true}});
@@ -407,9 +413,43 @@ export async function bulkCreateParcels(batchId:string,input:{parcels:NewParcelI
   if(zones.length!==zoneIds.length||input.parcels.some(p=>p.zoneId&&(zoneById.get(p.zoneId)?.townshipId!==p.townshipId||zoneById.get(p.zoneId)?.hubId!==batch.hubId))) throw new ApiError(400,"INVALID_ZONE","Zone must belong to the selected township and batch hub");
   const createAttempt = () => prisma.$transaction(async tx=>{
     await acquireBatchMutationLock(tx, batchId);
+    if (hooks) await hooks.before(tx);
     const currentBatch = await tx.batch.findUnique({ where: { id: batchId }, select: { finalizedAt: true, automaticAccounting: true, historicalOsSettlement: { select: { id: true } } } });
     if (currentBatch?.historicalOsSettlement) throw new ApiError(409, "HISTORICAL_BATCH", "Historically settled batches cannot accept more parcels");
     if (!currentBatch || currentBatch.finalizedAt) throw new ApiError(409,"BATCH_FINALIZED","A finalized batch cannot accept more parcels");
+    if (input.parcels.some((parcel) => parcel.manifestImported)) {
+      const existing = await tx.parcel.findMany({ where: { batchId, status: { not: "VOIDED" } }, select: { id: true, orderId: true, customerName: true, address: true, codAmount: true } });
+      const identity = (p: { orderId?: string | null; customerName: string; address: string; codAmount: number }) =>
+        JSON.stringify([p.orderId ?? "", p.customerName.trim(), p.address.trim(), p.codAmount]);
+      const seen = new Map<string, Array<string | null>>();
+      const sourceKeys = new Set<string>();
+      const sourceByParcel = new Map<string, string>();
+      if (sources.some(Boolean)) {
+        const audits = await tx.parcelFieldAudit.findMany({ where: { parcel: { batchId, status: { not: "VOIDED" } } }, select: { parcelId: true, afterJson: true } });
+        for (const audit of audits) {
+          const key = manifestIdentityFromAudit(audit.afterJson);
+          if (key) { sourceKeys.add(key); sourceByParcel.set(audit.parcelId, key); }
+        }
+      }
+      for (const parcel of existing) {
+        const key = identity(parcel);
+        seen.set(key, [...(seen.get(key) ?? []), sourceByParcel.get(parcel.id) ?? null]);
+      }
+      for (const source of sources) {
+        const key = manifestSourceIdentity(source);
+        if (!key) continue;
+        if (sourceKeys.has(key)) throw new ApiError(409, "MANIFEST_DUPLICATE", "This manifest source row has already been imported");
+        sourceKeys.add(key);
+      }
+      for (const [index, parcel] of input.parcels.entries()) {
+        if (!parcel.manifestImported) continue;
+        const key = identity(parcel);
+        const sourceKey = manifestSourceIdentity(sources[index]);
+        const sameDocument = (other: string | null) => Boolean(sourceKey && other && JSON.parse(sourceKey)[0] === JSON.parse(other)[0] && sourceKey !== other);
+        if (seen.get(key)?.some((other) => !sameDocument(other))) throw new ApiError(409, "MANIFEST_DUPLICATE", "A matching manifest parcel already exists in this batch");
+        seen.set(key, [...(seen.get(key) ?? []), sourceKey]);
+      }
+    }
     // Serialize allocation in PostgreSQL. SQLite writes are serialized by the database;
     // the bounded retry below also covers a stale read racing another transaction.
     await acquireTrackingAllocationLock(tx);
@@ -417,7 +457,20 @@ export async function bulkCreateParcels(batchId:string,input:{parcels:NewParcelI
     if (sequenceStart + input.parcels.length - 1 > 2_147_483_647) throw new ApiError(409, "TRACKING_SEQUENCE_EXHAUSTED", "Tracking sequence capacity reached");
     const trackingNumbers = input.parcels.map((_, index) => formatTrackingNumber(sequenceStart + index));
     await tx.parcel.createMany({data:input.parcels.map((p,index)=>{const township=townshipById.get(p.townshipId)!;const zone=p.zoneId?zoneById.get(p.zoneId):undefined;return {orderId:p.orderId,customerName:p.customerName,customerPhone:p.customerPhone,address:p.address,codAmount:p.codAmount,townshipId:p.townshipId,zoneId:p.zoneId,zone:zone?.name,township:township.nameEn,deliveryFee:township.deliveryFee,advanceAmount:0,batchId,trackingNumber:trackingNumbers[index]!,trackingSequence:sequenceStart+index};})});
-    return tx.parcel.findMany({where:{batchId,trackingNumber:{in:trackingNumbers}},include:{townshipRelation:{include:{district:{include:{regionState:true}}}},zoneRelation:true}});
+    const created = await tx.parcel.findMany({where:{batchId,trackingNumber:{in:trackingNumbers}},include:{townshipRelation:{include:{district:{include:{regionState:true}}}},zoneRelation:true}});
+    const audits = created.flatMap((parcel) => {
+      const index = trackingNumbers.indexOf(parcel.trackingNumber);
+      const source = sources[index];
+      if (!source) return [];
+      return [{ parcelId: parcel.id, actorId: actor.id, beforeJson: "{}",
+        afterJson: JSON.stringify({ manifestSource: source, importedValues: {
+          orderId: parcel.orderId, customerName: parcel.customerName, customerPhone: parcel.customerPhone,
+          address: parcel.address, codAmount: parcel.codAmount,
+        } }) }];
+    });
+    if (audits.length) await tx.parcelFieldAudit.createMany({ data: audits });
+    if (hooks) await hooks.after(tx, trackingNumbers.map(number => created.find(p => p.trackingNumber === number)!));
+    return created;
   });
 
   for (let attempt = 0; attempt < 5; attempt += 1) {

@@ -14,7 +14,7 @@ export function ParcelTable({ parcels, threeDaysInHandIds, showThreeDaysInHand, 
   useEffect(() => { if (savedPage > savedPageCount) setSavedPage(savedPageCount); }, [savedPage, savedPageCount]);
   if (!parcels.length) return null;
   return (
-        <section id="batch-saved-parcels" className="mt-8 scroll-mt-6 rounded-2xl border bg-white p-6 dark:border-white/10 dark:bg-[#181a1d]">
+        <section id="batch-saved-parcels" className="mt-8 min-w-0 max-w-full scroll-mt-6 rounded-2xl border bg-white p-6 dark:border-white/10 dark:bg-[#181a1d]">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="font-display text-lg font-bold">{t("savedParcelList")}</h2>
             {visibleParcels.length > SAVED_PARCELS_PAGE_SIZE && (
@@ -45,7 +45,7 @@ export function ParcelTable({ parcels, threeDaysInHandIds, showThreeDaysInHand, 
           </div>
           {canVoidParcel && <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">{t("parcelVoidEligibilityNote")}</p>}
           {showThreeDaysInHand && visibleParcels.length === 0 ? <p className="mt-4 text-sm text-slate-500">{t("batchNoThreeDaysInHand")}</p> :
-          <div className="mt-4 overflow-x-auto rounded-xl border dark:border-white/10">
+          <div role="region" aria-label={t("savedParcelList")} tabIndex={0} className="@container mt-4 max-w-full overflow-x-auto rounded-xl border dark:border-white/10">
             <table className="w-full min-w-[1080px] border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500 dark:border-white/10 dark:bg-white/5">
@@ -56,7 +56,7 @@ export function ParcelTable({ parcels, threeDaysInHandIds, showThreeDaysInHand, 
                   <th scope="col" className="px-3 py-3 text-right whitespace-nowrap">{t("cod")}</th>
                   <th scope="col" className="px-3 py-3 text-right whitespace-nowrap">{t("deliveryFee")}</th>
                   <th scope="col" className="px-3 py-3 whitespace-nowrap">{t("status")}</th>
-                  <th scope="col" className="px-3 py-3 text-right">{t("actions")}</th>
+                  <th scope="col" className="@min-[1100px]:sticky @min-[1100px]:right-0 bg-slate-50 px-3 py-3 text-right dark:bg-[#24272c]">{t("actions")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -69,7 +69,7 @@ export function ParcelTable({ parcels, threeDaysInHandIds, showThreeDaysInHand, 
                     <td className="px-3 py-3 text-right font-bold whitespace-nowrap">{parcel.codAmount.toLocaleString()} MMK</td>
                     <td className="px-3 py-3 text-right whitespace-nowrap">{(parcel.deliveryFee ?? 0).toLocaleString()} MMK</td>
                     <td className="px-3 py-3 whitespace-nowrap"><span className={parcel.status === "VOIDED" ? "rounded-full bg-slate-100 px-2 py-1 text-xs font-bold text-slate-600 dark:bg-white/10 dark:text-slate-300" : "rounded-full bg-sky-50 px-2 py-1 text-xs font-bold text-sky-700 dark:bg-sky-950/40 dark:text-sky-200"}>{parcel.status === "VOIDED" ? t("parcelVoidedStatus") : parcel.status}</span></td>
-                    <td className="px-3 py-3 text-right whitespace-nowrap">
+                    <td className="@min-[1100px]:sticky @min-[1100px]:right-0 bg-white px-3 py-3 text-right whitespace-nowrap dark:bg-[#181a1d]">
                       <button aria-label={`${t("viewFieldHistory")} ${parcel.trackingNumber}`} onClick={()=>onHistory(parcel)} className="mr-1 rounded-lg border px-2 py-1 text-xs font-bold text-slate-600 dark:text-slate-300">{t("history")}</button>
                       {!finalized && ["CREATED", "PICKED_UP", "ASSIGNED"].includes(parcel.status) && (
                         <button aria-label={`${t("editParcel")} ${parcel.trackingNumber}`} onClick={() => onEdit(parcel)} className="rounded-lg border px-2 py-1 text-xs font-bold text-[#0787df]">

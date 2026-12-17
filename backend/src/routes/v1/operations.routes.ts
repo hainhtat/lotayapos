@@ -1,3 +1,4 @@
+import { createDraft, listDrafts, getDraft, editDraft, amountKind, confirmDraft } from "../../controllers/manifest-draft.controller.js";
 import { Router } from "express";
 import { requireAuth, requireRoles } from "../../middleware/auth.js";
 import { validation } from "../../middleware/error.js";
@@ -36,3 +37,12 @@ operationsRouter.post("/parcels/:id/failed-decision", requireAuth, requireRoles(
 operationsRouter.get("/alerts", requireAuth, requireRoles("SUPERADMIN", "OPERATIONS_MANAGER"), asyncHandler(alerts));
 operationsRouter.get("/wallet-alerts", requireAuth, requireRoles("SUPERADMIN", "OPERATIONS_MANAGER", "FINANCE"), asyncHandler(walletAlerts));
 operationsRouter.post("/alerts/:id/acknowledge", requireAuth, requireRoles("SUPERADMIN", "OPERATIONS_MANAGER"), alertIdValidation, validation, asyncHandler(acknowledgeAlert));
+
+const draftPath = "/batches/:id/manifest-drafts";
+const draftRoles = requireRoles("SUPERADMIN", "OPERATIONS_MANAGER", "DISPATCHER");
+operationsRouter.post(draftPath, requireAuth, draftRoles, express.raw({ type: "application/pdf", limit: MAX_MANIFEST_BYTES }), asyncHandler(createDraft));
+operationsRouter.get(draftPath, requireAuth, draftRoles, asyncHandler(listDrafts));
+operationsRouter.get(draftPath + "/:draftId", requireAuth, draftRoles, asyncHandler(getDraft));
+operationsRouter.patch(draftPath + "/:draftId/rows/:rowId", requireAuth, draftRoles, asyncHandler(editDraft));
+operationsRouter.post(draftPath + "/:draftId/amount-kind", requireAuth, draftRoles, asyncHandler(amountKind));
+operationsRouter.post(draftPath + "/:draftId/confirm", requireAuth, draftRoles, asyncHandler(confirmDraft));

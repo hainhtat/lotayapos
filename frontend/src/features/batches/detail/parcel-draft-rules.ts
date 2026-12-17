@@ -13,7 +13,8 @@ export const blank = (): ParcelRow => ({
 });
 
 export function isParcelRowBlank(row: ParcelRow) {
-  return !Object.values(row).some(Boolean);
+  const { manifestImported: _imported, manifestSource: _source, ...fields } = row;
+  return !Object.values(fields).some(Boolean);
 }
 
 const MYANMAR_DIGITS: Record<string, string> = {
@@ -68,11 +69,12 @@ export function normalizeManifestRow(row: Partial<Omit<ParcelRow, "codAmount">> 
     codAmount: String(row.codAmount ?? ""),
   };
   // JSON objects/arrays must never become plausible-looking input values.
-  for (const key of Object.keys(normalized) as Array<keyof ParcelRow>) {
+  for (const key of Object.keys(normalized) as Array<keyof typeof normalized>) {
     const value = row[key];
     if (value != null && typeof value !== "string" && !(typeof value === "number" && Number.isFinite(value))) normalized[key] = "";
   }
-  return normalized;
+  return { ...normalized, ...(row.manifestImported === true ? { manifestImported: true } : {}),
+    ...(row.manifestSource && typeof row.manifestSource === "object" ? { manifestSource: row.manifestSource } : {}) };
 }
 
 export function restoreParcelDraft(saved: string | null): ParcelRow[] {

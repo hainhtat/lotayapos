@@ -1,18 +1,18 @@
 import { Fragment, useState, type KeyboardEvent, type RefObject, type Dispatch, type SetStateAction } from "react";
 import { ClipboardPaste, LayoutGrid, ListPlus, Plus, Save, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { Location, LocationSuggestion, LocationSuggestionCandidate, ManifestPreview, ParcelRow, Township } from "./batch-detail-types";
+import type { Location, ParcelRow, Township } from "./batch-detail-types";
 import { blank, hydrateParcelRowLocations, isStructuredParcelPaste, parseParcelGrid, parcelRowErrorKeys, prependParcelDrafts } from "./parcel-draft-rules";
-import { ManifestImportReview, ManifestUploadControl } from "./manifest-import";
+import { ManifestDraftWorkspace } from "./manifest-draft-workspace";
 import { LocationCells, DeliveryFeeCell, cell } from "./parcel-grid-cells";
 import { RowPhoneSuggestion } from "./row-phone-suggestion";
 import { hasLookupPhone } from "./use-location-suggestion";
 
 type DraftEntry = { row: ParcelRow; index: number };
-export function BatchDraftWorkspace({ entryMode, setEntryMode, rows, setRows, gridRef, townships, regions, hubId, batchId, uploadPending, onUpload, savePending, onSave, nextSave, message, preview, suggestions, suggestionPending, suggestionError, onRetrySuggestions, ignoredSuggestions, onIgnoreSuggestion, onApplyCandidate, onApplySafe, onClearPreview, onApplyPreview, invalid, saveableCount, populated, storageFailed, trackingForIndex, update, applyRowRegion, applyRowTownship, move, onOpenForm }: {
+export function BatchDraftWorkspace({ entryMode, setEntryMode, rows, setRows, gridRef, townships, regions, hubId, batchId, savePending, onSave, nextSave, message, invalid, saveableCount, populated, storageFailed, trackingForIndex, update, applyRowRegion, applyRowTownship, move, onOpenForm }: {
   entryMode: "spreadsheet" | "form"; setEntryMode: Dispatch<SetStateAction<"spreadsheet" | "form">>; rows: ParcelRow[]; setRows: Dispatch<SetStateAction<ParcelRow[]>>; gridRef: RefObject<HTMLDivElement | null>;
-  townships: Township[]; regions: Location[]; hubId?: string; uploadPending: boolean; onUpload: (file: File) => void; savePending: boolean; onSave: (entries: DraftEntry[]) => void; nextSave: DraftEntry[];
-  batchId: string; message: string; preview: ManifestPreview | null; suggestions: LocationSuggestion[]; suggestionPending: boolean; suggestionError: boolean; onRetrySuggestions: () => void; ignoredSuggestions: number[]; onIgnoreSuggestion: (index: number) => void; onApplyCandidate: (index: number, candidate: LocationSuggestionCandidate) => void; onApplySafe: () => void; onClearPreview: () => void; onApplyPreview: () => void; invalid: boolean; saveableCount: number; populated: DraftEntry[]; storageFailed: boolean;
+  townships: Township[]; regions: Location[]; hubId?: string; savePending: boolean; onSave: (entries: DraftEntry[]) => void; nextSave: DraftEntry[];
+  batchId: string; message: string; invalid: boolean; saveableCount: number; populated: DraftEntry[]; storageFailed: boolean;
   trackingForIndex: (index: number) => string; update: (index: number, key: keyof ParcelRow, value: string) => void; applyRowRegion: (index: number, region: string) => void; applyRowTownship: (index: number, township: string) => void; move: (event: KeyboardEvent<HTMLElement>, row: number, column: number) => void; onOpenForm: () => void;
 }) {
   const { t } = useTranslation();
@@ -40,7 +40,6 @@ export function BatchDraftWorkspace({ entryMode, setEntryMode, rows, setRows, gr
           </button>
         </div>
         <div className="flex flex-wrap gap-2">
-          <ManifestUploadControl pending={uploadPending} onUpload={onUpload} />
           {entryMode === "spreadsheet" && (
             <button onClick={() => setRows((current) => [...current, ...Array.from({ length: 10 }, blank)])} className="rounded-xl border px-4 py-2 text-sm font-bold">
               <Plus className="mr-1 inline" size={16} />
@@ -79,7 +78,7 @@ export function BatchDraftWorkspace({ entryMode, setEntryMode, rows, setRows, gr
           {message}
         </p>
       )}
-      <ManifestImportReview preview={preview} suggestions={suggestions} suggestionPending={suggestionPending} suggestionError={suggestionError} onRetrySuggestions={onRetrySuggestions} ignoredSuggestions={ignoredSuggestions} onIgnoreSuggestion={onIgnoreSuggestion} onApplyCandidate={onApplyCandidate} onApplySafe={onApplySafe} onCancel={onClearPreview} onApply={onApplyPreview} />
+      <ManifestDraftWorkspace batchId={batchId} townships={townships} />
       {invalid && (
         <p role="alert" className="mt-3 text-sm text-rose-600">
           {t("parcelGridValidation")}
@@ -161,7 +160,7 @@ export function BatchDraftWorkspace({ entryMode, setEntryMode, rows, setRows, gr
                   data-cell={`${index}-${column}`}
                   aria-label={`${t(key === "customerName" ? "customer" : key === "codAmount" ? "cod" : key)} ${index + 1}`}
                   type={type}
-                  value={row[key]}
+                  value={String(row[key] ?? "")}
                   onChange={(event) => update(index, key, event.target.value)}
                   onFocus={() => { if (key === "customerPhone") setActivePhoneRow(index); }}
                   onKeyDown={(event) => move(event, index, column)}

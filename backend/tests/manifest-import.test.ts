@@ -4,11 +4,11 @@ import { itemsHaveReadableText } from "../src/utils/pdf-text.js";
 describe("OS delivery manifest parsing", () => {
   test("parses representative rows across two pages and preserves Myanmar Unicode", () => {
     const pages = [
-      `Delivery Manifest\nNo.  Customer              Address                              Phone          Amount\n1    Ma Su                 12 Insein Road, Kamayut              09 777 111222  100,000\n2    ကိုအောင်                အမှတ် ၅၊ စမ်းချောင်းမြို့နယ်                               25,000`,
+      `Delivery Manifest\nNo.  Customer              Address                              Phone          Amount\n1    Ma Su                 12 Insein Road, Kamayut              09 000 000004  100,000\n2    ကိုအောင်                အမှတ် ၅၊ စမ်းချောင်းမြို့နယ်                               25,000`,
       `Delivery Manifest\nNo.  Customer              Address                              Phone          Amount\n3    Daw Mya                8 Baho Road, Sanchaung               09-444555666   200,000`,
     ];
     expect(parseDeliveryManifestText(pages)).toEqual([
-      { reference: "1", customerName: "Ma Su", address: "12 Insein Road, Kamayut", phone: "09 777 111222", codAmount: 100000, sourcePage: 1 },
+      { reference: "1", customerName: "Ma Su", address: "12 Insein Road, Kamayut", phone: "09 000 000004", codAmount: 100000, sourcePage: 1 },
       { reference: "2", customerName: "ကိုအောင်", address: "အမှတ် ၅၊ စမ်းချောင်းမြို့နယ်", codAmount: 25000, sourcePage: 1 },
       { reference: "3", customerName: "Daw Mya", address: "8 Baho Road, Sanchaung", phone: "09-444555666", codAmount: 200000, sourcePage: 2 },
     ]);
@@ -20,21 +20,21 @@ describe("OS delivery manifest parsing", () => {
   });
 
   test("pulls Myanmar and glued phones out of address text", () => {
-    expect(extractPhonesFromText("12 Insein Road ၀၉၇၇၇၁၁၁၂၂၂").phones).toEqual(["09777111222"]);
-    expect(extractPhonesFromText("Kamayut 0942446456609943106528").phones).toEqual(["09424464566", "09943106528"]);
-    expect(extractPhonesFromText("Kamayut 0942446456609943106528").rest).toBe("Kamayut");
+    expect(extractPhonesFromText("12 Insein Road ၀၉၀၀၀၀၀၀၀၀၄").phones).toEqual(["09000000004"]);
+    expect(extractPhonesFromText("Kamayut 0900000000209000000005").phones).toEqual(["09000000002", "09000000005"]);
+    expect(extractPhonesFromText("Kamayut 0900000000209000000005").rest).toBe("Kamayut");
   });
 
   test("keeps township names in the address and does not invent a township match", () => {
     const rows = parseDeliveryManifestText([
-      "1    Ma Su                 12 Insein Road, Kamayut 09 777 111222              100,000",
+      "1    Ma Su                 12 Insein Road, Kamayut 09 000 000004              100,000",
     ]);
     expect(rows).toEqual([
       {
         reference: "1",
         customerName: "Ma Su",
         address: "12 Insein Road, Kamayut",
-        phone: "09777111222",
+        phone: "09000000004",
         codAmount: 100000,
         sourcePage: 1,
       },
@@ -53,12 +53,12 @@ describe("OS delivery manifest parsing", () => {
       { str: "8", x: 65, y: 700, page: 1 },
       { str: "Ma Su", x: 110, y: 712, page: 1 },
       { str: "12 Insein Road, Kamayut", x: 230, y: 700, page: 1 },
-      { str: "09 777 111222", x: 230, y: 686, page: 1 },
+      { str: "09 000 000004", x: 230, y: 686, page: 1 },
       { str: "—", x: 411, y: 700, page: 1 },
       { str: "100,000 MMK", x: 492, y: 700, page: 1 },
       { str: "12", x: 65, y: 640, page: 1 },
-      { str: "Shin Lay", x: 110, y: 640, page: 1 },
-      { str: "Bahan 09424464566", x: 230, y: 640, page: 1 },
+      { str: "Test Customer 040", x: 110, y: 640, page: 1 },
+      { str: "Bahan 09000000002", x: 230, y: 640, page: 1 },
       { str: "25,000 MMK", x: 492, y: 640, page: 1 },
       { str: "ေအးဘုရားလမ်း၊ဗဟန်း", x: 230, y: 780, page: 2 },
       { str: "13", x: 65, y: 700, page: 2 },
@@ -71,15 +71,15 @@ describe("OS delivery manifest parsing", () => {
         reference: "8",
         customerName: "Ma Su",
         address: "12 Insein Road, Kamayut",
-        phone: "09777111222",
+        phone: "09000000004",
         codAmount: 100000,
         sourcePage: 1,
       },
       {
         reference: "12",
-        customerName: "Shin Lay",
+        customerName: "Test Customer 040",
         address: "Bahan ေအးဘုရားလမ်း၊ဗဟန်း",
-        phone: "09424464566",
+        phone: "09000000002",
         codAmount: 25000,
         sourcePage: 1,
       },
@@ -98,7 +98,7 @@ describe("OS delivery manifest parsing", () => {
       { str: "21", x: 330, y: 1400, page: 1 },
       { str: "Ko Min", x: 420, y: 1424, page: 1 },
       { str: "North Dagon", x: 660, y: 1400, page: 1 },
-      { str: "09 777 111222", x: 660, y: 1372, page: 1 },
+      { str: "09 000 000004", x: 660, y: 1372, page: 1 },
       { str: "75,000 Ks", x: 1184, y: 1400, page: 1 },
       { str: "22", x: 330, y: 1280, page: 1 },
       { str: "Daw Nu", x: 420, y: 1280, page: 1 },
@@ -107,7 +107,7 @@ describe("OS delivery manifest parsing", () => {
     ]);
 
     expect(rows).toEqual([
-      { reference: "21", customerName: "Ko Min", address: "North Dagon", phone: "09777111222", codAmount: 75000, sourcePage: 1 },
+      { reference: "21", customerName: "Ko Min", address: "North Dagon", phone: "09000000004", codAmount: 75000, sourcePage: 1 },
       { reference: "22", customerName: "Daw Nu", address: "Hlaing", codAmount: 30000, sourcePage: 1 },
     ]);
   });
@@ -147,13 +147,13 @@ describe("OS delivery manifest parsing", () => {
       { str: "-vb", x: 124, y: 362, page: 1 },
       { str: "466 Thamardi Road", x: 256, y: 376, page: 1 },
       { str: "North Dagon", x: 316, y: 348, page: 1 },
-      { str: "09431844874", x: 256, y: 348, page: 1 },
+      { str: "09000000003", x: 256, y: 348, page: 1 },
       { str: "—", x: 453, y: 362, page: 1 },
       { str: "44,400 MMK", x: 475, y: 362, page: 1 },
       { str: "146", x: 59, y: 304, page: 1 },
-      { str: "Kay Thi Htun", x: 88, y: 304, page: 1 },
+      { str: "Test Customer 016", x: 88, y: 304, page: 1 },
       { str: "UMFCCI Tower", x: 256, y: 304, page: 1 },
-      { str: "09-421000209", x: 286, y: 290, page: 1 },
+      { str: "09-000000001", x: 286, y: 290, page: 1 },
       { str: "—", x: 453, y: 304, page: 1 },
       { str: "38,250 MMK", x: 476, y: 304, page: 1 },
       { str: "18/08/2026, 15", x: 490, y: 250, page: 1 },
@@ -162,8 +162,8 @@ describe("OS delivery manifest parsing", () => {
     ]);
 
     expect(rows).toEqual([
-      { reference: "145", customerName: "Thar Thar -vb", address: "466 Thamardi Road North Dagon", phone: "09431844874", codAmount: 44400, sourcePage: 1 },
-      { reference: "146", customerName: "Kay Thi Htun", address: "UMFCCI Tower", phone: "09421000209", codAmount: 38250, sourcePage: 1 },
+      { reference: "145", customerName: "Thar Thar -vb", address: "466 Thamardi Road North Dagon", phone: "09000000003", codAmount: 44400, sourcePage: 1 },
+      { reference: "146", customerName: "Test Customer 016", address: "UMFCCI Tower", phone: "09000000001", codAmount: 38250, sourcePage: 1 },
     ]);
   });
 });

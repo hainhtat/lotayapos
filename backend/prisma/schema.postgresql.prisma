@@ -982,3 +982,17 @@ model RiderSettlementDeclaration {
   @@unique([riderId, businessDate])
   @@index([businessDate, status])
 }
+
+model ParcelManifestDraft {
+  id             String   @id @default(cuid())
+  batchId        String
+  fingerprint    String
+  documentJson   String
+  revision       Int      @default(0)
+  createdBy      String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([batchId, fingerprint])
+  @@index([batchId, createdAt])
+}

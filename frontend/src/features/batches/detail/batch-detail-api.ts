@@ -14,10 +14,11 @@ export const updateBatchParcel = (parcel: SavedParcel, fields: { orderId: string
     ...(canEditDeliveryFields ? { codAmount: Number(fields.codAmount), deliveryFee: Number(fields.deliveryFee), townshipId: fields.townshipId, zoneId: fields.zoneId || null } : {}),
   }) });
 };
-export const saveBatchParcels = (id: string, entries: Array<{ row: ParcelRow; index: number }>) => api(`/operations/batches/${id}/parcels/bulk`, {
+export const saveBatchParcels = (id: string, entries: Array<{ row: ParcelRow; index: number }>) => api<SavedParcel[]>(`/operations/batches/${id}/parcels/bulk`, {
   method: "POST", body: JSON.stringify({ parcels: entries.map(({ row }) => ({
     orderId: row.orderId.trim() || undefined, customerName: row.customerName.trim(), address: row.address.trim(), townshipId: row.townshipId, zoneId: row.zoneId || undefined,
-    customerPhone: row.customerPhone.trim() || undefined, codAmount: Number(normalizeCodAmount(row.codAmount)),
+    customerPhone: row.customerPhone.trim() || undefined, codAmount: Number(normalizeCodAmount(row.codAmount)), manifestImported: row.manifestImported || undefined,
+    manifestSource: row.manifestSource,
   })) }),
 });
 export const previewBatchManifest = async (id: string, file: File): Promise<ManifestPreview> => {
@@ -28,6 +29,7 @@ export const previewBatchManifest = async (id: string, file: File): Promise<Mani
     ...normalizeManifestRow(row ?? {}), sourcePage: Number.isSafeInteger(row?.sourcePage) ? row.sourcePage : 0,
     confidence: typeof row?.confidence === "number" && Number.isFinite(row.confidence) ? row.confidence : 0,
     warnings: Array.isArray(row?.warnings) ? row.warnings.filter((warning) => typeof warning === "string") : [],
+    evidence: row.evidence,
   })) };
 };
 export const getLocationSuggestions = (id: string, rows: ParcelRow[]) => api<{ rows: LocationSuggestion[] }>(`/operations/batches/${id}/parcels/location-suggestions`, {

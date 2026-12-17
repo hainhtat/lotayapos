@@ -344,65 +344,63 @@ describe("BatchDetailPage settlement totals", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save parcels (1)" }));
     await waitFor(() => expect(completeSave).toBeDefined());
     fireEvent.change(screen.getByLabelText("Customer 1"), { target: { value: "Edited while saving" } });
-    completeSave({ data: [] });
+    completeSave({ data: [{ id: "saved-parcel" }] });
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/saved/i));
     expect(screen.getByLabelText("Customer 1")).toHaveValue("Edited while saving");
     expect(localStorage.getItem("lotaya-parcel-draft:batch-1")).toContain("Edited while saving");
   });
 
-  it("keeps existing drafts after a failed manifest upload and applies a successful retry only after review", async () => {
+  it("keeps the draft and warns when the saved parcel count differs", async () => {
+    localStorage.setItem("lotaya-parcel-draft:batch-1", JSON.stringify([
+      { customerName: "Restored", address: "Road", townshipId: "t-hlaing", codAmount: 25000 },
+    ]));
+    const original = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation((path: string, options: unknown) => path.endsWith("/parcels/bulk")
+      ? Promise.resolve({ data: [] }) : original(path, options));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(<MemoryRouter initialEntries={["/batches/batch-1"]}><QueryClientProvider client={client}><Routes><Route path="/batches/:id" element={<BatchDetailPage />} /></Routes></QueryClientProvider></MemoryRouter>);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save parcels (1)" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Save parcels (1)" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/returned parcel count differs/i));
+    expect(screen.getByLabelText("Customer 1")).toHaveValue("Restored");
+  });
+
+  it("retains local drafts on upload failure and opens the persisted import on retry", async () => {
     localStorage.setItem("lotaya-parcel-draft:batch-1", JSON.stringify([
       { customerName: "Existing draft", address: "Road", townshipId: "t-hlaing", codAmount: 25000 },
     ]));
-    apiRawMock
-      .mockRejectedValueOnce(new Error("Could not read PDF"))
-      .mockResolvedValueOnce({ json: async () => ({ success: true, data: {
-        rows: [{ customerName: "Imported draft", address: "Street", townshipId: "t-hlaing", codAmount: 12000, sourcePage: 1, confidence: 1, warnings: [] }],
-        pageCount: 1, truncated: false, extraction: "LOCAL_TEXT", saved: false,
-      } }) });
+    const draft = { id: "import-1", revision: 1, amountInterpretation: "COD", rows: [
+      { id: "row-1", sourcePage: 1, sourceRow: 8, orderId: "8", customerName: "Imported draft", customerPhone: "09123456789", address: "Street", codAmount: 12000, townshipId: "t-hlaing", status: "READY", issues: [] },
+      { id: "row-2", sourcePage: 1, sourceRow: 9, orderId: "9", customerName: "Needs correction", customerPhone: "", address: "Road", codAmount: null, townshipId: "t-hlaing", status: "NEEDS_REVIEW", issues: [{ field: "codAmount", reason: "Missing COD" }] },
+      { id: "row-3", sourcePage: 1, sourceRow: 10, orderId: "10", customerName: "Phone correction", customerPhone: "09", address: "Road", codAmount: 1000, townshipId: "t-hlaing", status: "NEEDS_REVIEW", issues: [{ field: "phone", reason: "Uncertain phone" }] },
+    ] };
+    apiRawMock.mockRejectedValueOnce(new Error("Could not read PDF")).mockResolvedValueOnce({ json: async () => ({ success: true, data: draft }) });
+    const original = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation((path: string, options?: { method?: string }) => path.endsWith("/manifest-drafts/import-1") ? Promise.resolve({ data: draft }) : path.endsWith("/confirm")
+      ? Promise.resolve({ data: { ...draft, rows: [{ ...draft.rows[0], status: "IMPORTED" }, draft.rows[1]] } })
+      : original(path, options));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
     render(<MemoryRouter initialEntries={["/batches/batch-1"]}><QueryClientProvider client={client}><Routes><Route path="/batches/:id" element={<BatchDetailPage />} /></Routes></QueryClientProvider></MemoryRouter>);
-
     expect(await screen.findByLabelText("Customer 1")).toHaveValue("Existing draft");
     const upload = screen.getByLabelText("Upload OS manifest PDF");
     const file = new File(["%PDF-1.4"], "manifest.pdf", { type: "application/pdf" });
     fireEvent.change(upload, { target: { files: [file] } });
     expect(await screen.findByText("Could not read PDF")).toBeInTheDocument();
-    expect(screen.getByLabelText("Customer 1")).toHaveValue("Existing draft");
-
     fireEvent.change(upload, { target: { files: [file] } });
     expect(await screen.findByText("Imported draft")).toBeInTheDocument();
     expect(screen.getByLabelText("Customer 1")).toHaveValue("Existing draft");
-    expect(screen.queryByLabelText("Customer 2")).toHaveValue("");
-    fireEvent.click(screen.getByRole("button", { name: "Use as editable draft" }));
-    expect(await screen.findByLabelText("Customer 2")).toHaveValue("Imported draft");
+    fireEvent.click(screen.getByRole("button", { name: "Review exceptions" }));
+    expect(screen.queryByText("Imported draft")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("COD amount")).toHaveValue("");
+    expect(screen.queryByText("Phone correction")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByText("Phone correction")).toBeInTheDocument();
+    expect(screen.queryByLabelText("COD amount")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    expect(screen.getByLabelText("COD amount")).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "Confirm 1 ready parcels" }));
+    await waitFor(() => expect(apiMock).toHaveBeenCalledWith("/operations/batches/batch-1/manifest-drafts/import-1/confirm", expect.objectContaining({ method: "POST" })));
     expect(localStorage.getItem("lotaya-parcel-draft:batch-1")).toContain("Existing draft");
-    expect(localStorage.getItem("lotaya-parcel-draft:batch-1")).toContain("Imported draft");
-    expect(apiRawMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("fills only safe PDF locations in bulk and preserves the PDF address for conflicts", async () => {
-    const original = apiMock.getMockImplementation()!;
-    apiMock.mockImplementation((path: string, options: { body?: string }) => path.endsWith("/location-suggestions")
-      ? Promise.resolve({ data: { rows: [
-        { index: 0, kind: "SAFE", candidates: [{ customerName: "First", address: "PDF road", townshipId: "t-hlaing", township: "Hlaing", districtId: "d-west", district: "West Yangon", regionStateId: "r-yangon", regionState: "Yangon", lastUsedAt: "2026-10-01T00:00:00.000Z", source: "PHONE" }] },
-        { index: 1, kind: "CONFLICT", candidates: [{ customerName: "Second", address: "Old road", townshipId: "t-thingangyun", township: "Thingangyun", districtId: "d-east", district: "East Yangon", regionStateId: "r-yangon", regionState: "Yangon", lastUsedAt: "2026-10-01T00:00:00.000Z", source: "PHONE" }] },
-      ] } }) : original(path, options));
-    apiRawMock.mockResolvedValue({ json: async () => ({ success: true, data: { rows: [
-      { customerName: "First", customerPhone: "09111111111", address: "PDF road", codAmount: 1000, sourcePage: 1, confidence: 1, warnings: [] },
-      { customerName: "Second", customerPhone: "09222222222", address: "New PDF road", codAmount: 2000, sourcePage: 1, confidence: 1, warnings: [] },
-    ], pageCount: 1, truncated: false, extraction: "LOCAL_TEXT", saved: false } }) });
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-    render(<MemoryRouter initialEntries={["/batches/batch-1"]}><QueryClientProvider client={client}><Routes><Route path="/batches/:id" element={<BatchDetailPage />} /></Routes></QueryClientProvider></MemoryRouter>);
-    const upload = await screen.findByLabelText("Upload OS manifest PDF");
-    fireEvent.change(upload, { target: { files: [new File(["%PDF-1.4"], "manifest.pdf", { type: "application/pdf" })] } });
-    const bulk = await screen.findByRole("button", { name: "Fill 1 matching locations" });
-    fireEvent.click(bulk);
-    fireEvent.click(screen.getByRole("button", { name: "Use as editable draft" }));
-    expect(await screen.findByLabelText("Address 1")).toHaveValue("PDF road");
-    expect(screen.getByLabelText("Township 1")).toHaveValue("t-hlaing");
-    expect(screen.getByLabelText("Address 2")).toHaveValue("New PDF road");
-    expect(screen.getByLabelText("Township 2")).toHaveValue("");
   });
 
   it("offers a saved customer and location after entering a phone in the manual form", async () => {

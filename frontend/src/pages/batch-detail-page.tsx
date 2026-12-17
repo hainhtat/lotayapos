@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
 import { useBatchDetail } from "@/features/batches/detail/use-batch-detail";
-import { useManifestImport } from "@/features/batches/detail/use-manifest-import";
 import { useParcelDraft } from "@/features/batches/detail/use-parcel-draft";
 import { ParcelFieldHistory } from "@/components/parcel-field-history";
 import { BatchWorkspaceSummary } from "@/components/batch-workspace-summary";
@@ -42,7 +41,6 @@ function BatchDetailContent() {
   const { batch, regions, allTownships, editZones, finalize, updateParcel, save } = useBatchDetail({
     id, editing, editForm, setEditing, setRows, setMessage, closeFinalize: () => setConfirmFinalize(false),
   });
-  const manifest = useManifestImport(id, setRows, setMessage);
   useEffect(() => {
     if (!editing) return;
     setEditForm({
@@ -145,7 +143,7 @@ function BatchDetailContent() {
         </div>)}</div>
       </section>}
       {finalized && <p role="status" className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-semibold text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200">{t("finalizedBatchLocked")}</p>}
-      {!finalized && <BatchDraftWorkspace entryMode={entryMode} setEntryMode={setEntryMode} rows={rows} setRows={setRows} gridRef={gridRef} townships={allTownships.data ?? []} regions={regions.data ?? []} hubId={batch.data?.hubId} batchId={id} uploadPending={manifest.upload.isPending} onUpload={(file) => manifest.upload.mutate(file)} savePending={save.isPending} onSave={(entries) => save.mutate(entries)} nextSave={nextSave} message={message} preview={manifest.preview} suggestions={manifest.suggestions} suggestionPending={manifest.suggestionPending} suggestionError={manifest.suggestionError} onRetrySuggestions={manifest.retrySuggestions} ignoredSuggestions={manifest.ignored} onIgnoreSuggestion={manifest.ignoreSuggestion} onApplyCandidate={manifest.applyCandidate} onApplySafe={manifest.applySafe} onClearPreview={manifest.clearPreview} onApplyPreview={manifest.applyPreview} invalid={invalid} saveableCount={saveable.length} populated={populated} storageFailed={storageFailed} trackingForIndex={trackingForIndex} update={update} applyRowRegion={applyRowRegion} applyRowTownship={applyRowTownship} move={move} onOpenForm={() => setFormOpen(true)} />}
+      {!finalized && <BatchDraftWorkspace entryMode={entryMode} setEntryMode={setEntryMode} rows={rows} setRows={setRows} gridRef={gridRef} townships={allTownships.data ?? []} regions={regions.data ?? []} hubId={batch.data?.hubId} batchId={id} savePending={save.isPending} onSave={(entries) => save.mutate(entries)} nextSave={nextSave} message={message} invalid={invalid} saveableCount={saveable.length} populated={populated} storageFailed={storageFailed} trackingForIndex={trackingForIndex} update={update} applyRowRegion={applyRowRegion} applyRowTownship={applyRowTownship} move={move} onOpenForm={() => setFormOpen(true)} />}
       <ParcelTable parcels={savedParcels} threeDaysInHandIds={threeDaysInHandIds} showThreeDaysInHand={showThreeDaysInHand} onShowThreeDaysInHandChange={setShowThreeDaysInHand} finalized={finalized} canVoidParcel={canVoidParcel} onHistory={(parcel) => setHistoryParcel({ id: parcel.id, trackingNumber: parcel.trackingNumber })} onEdit={setEditing} onVoid={setVoiding} />
       {voiding && <VoidParcelDialog parcel={voiding} batchId={id} finalized={finalized} onClose={() => setVoiding(null)} onSuccess={(success) => { setVoiding(null); setMessage(success); }} />}
       {formOpen && <ParcelEntryForm batchId={id} townships={allTownships.data ?? []} hubId={batch.data?.hubId} preferMyanmar={preferMyanmar} onClose={() => setFormOpen(false)} onCommit={(row) => setRows((current) => appendParcelDraft(current, row))} />}
