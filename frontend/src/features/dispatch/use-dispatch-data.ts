@@ -66,8 +66,7 @@ export function useDispatchData(filters: Filters, page: number, editing: Parcel 
   });
   const townships = useQuery({
     queryKey: ["locations", "townships", "all"],
-    enabled: Boolean(editing),
-    queryFn: () => api<Township[]>("/master-data/locations/townships").then((r) => r.data),
+    queryFn: () => api<unknown>("/master-data/locations/townships").then((r) => responseItems<Township>(r.data, "township")),
   });
   const editZones = useQuery({
     queryKey: ["locations", "zones", townshipId],

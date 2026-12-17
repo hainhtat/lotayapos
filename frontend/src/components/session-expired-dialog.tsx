@@ -48,7 +48,7 @@ export function SessionExpiredDialog({
             className="mt-2 w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-slate-950 outline-none focus:border-[#1598ef] dark:border-white/10 dark:bg-[#111315] dark:text-white"
           />
         </label>
-        <Button type="submit" disabled={pending || !password} className="mt-6 w-full bg-[#1598ef] text-white">
+        <Button type="submit" variant="primary" size="default" disabled={pending || !password} className="mt-6 w-full">
           {pending ? t("loading") : t("continueSession")}
         </Button>
       </form>

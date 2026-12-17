@@ -1,5 +1,8 @@
 import { ModalPortal } from "@/components/modal-portal";
 import { X } from "lucide-react";
+import { Dialog } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Input, Select, Textarea } from "@/components/ui/input";
 import type { useDispatchController } from "./use-dispatch-controller";
 const control = "rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 outline-none transition focus:border-[#1598ef] focus:ring-2 focus:ring-[#1598ef]/20 dark:border-white/10 dark:bg-[#121416] dark:text-slate-100";
 export function RiderStatusDialogs({ model }: { model: ReturnType<typeof useDispatchController> }) {
@@ -84,8 +87,12 @@ export function RiderStatusDialogs({ model }: { model: ReturnType<typeof useDisp
         </div></ModalPortal>
       )}
 
-      {partial && (
-        <ModalPortal><div role="dialog" aria-modal="true" aria-labelledby="partial-title" className="fixed inset-0 z-[100] grid place-items-center overflow-y-auto bg-black/40 p-4">
+      {partial && <Dialog open title={t("partialReturn")} closeLabel={t("close")} onOpenChange={(open) => { if (!open) setPartial(null); }} className="max-w-sm">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg bg-[var(--color-surface-raised)] px-3 py-2">
+            <span className="font-mono text-xs font-semibold text-[var(--color-text-primary)]">{partial.trackingNumber}</span>
+            <span className="text-xs text-[var(--color-text-secondary)]">{t("originalCod")}: <strong className="tabular-nums text-[var(--color-text-primary)]">{partial.codAmount.toLocaleString()} MMK</strong></span>
+          </div>
+          {savePartial.isError && <p role="alert" className="mt-3 rounded-[var(--radius-medium)] border border-[var(--color-danger)]/20 bg-[var(--color-danger-subtle)] px-3 py-2 text-sm font-medium text-[var(--color-danger)]">{savePartial.error instanceof Error ? savePartial.error.message : t("loadError")}</p>}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -100,22 +107,16 @@ export function RiderStatusDialogs({ model }: { model: ReturnType<typeof useDisp
               }
               savePartial.mutate();
             }}
-            className="relative my-6 max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-xl dark:bg-[#181a1d]"
+            className="mt-3 max-h-[min(68dvh,26rem)] overflow-y-auto"
           >
-            <div className="sticky top-0 z-10 -mx-6 -mt-6 flex justify-between bg-white px-6 pt-6 dark:bg-[#181a1d]"><h2 id="partial-title" className="font-display text-xl font-bold">
-              {t("partialReturn")}
-            </h2><button type="button" aria-label={t("close")} onClick={() => setPartial(null)} className="rounded-lg p-2 hover:bg-slate-100 dark:hover:bg-white/10"><X size={18}/></button></div>
-            <p className="mt-2 text-sm text-slate-500">
-              {partial.trackingNumber} · {t("originalCod")}: {partial.codAmount.toLocaleString()} MMK
-            </p>
-            <label className="mt-5 block text-sm font-bold">
+            <label className="form-label form-label--compact">
               {t("reasonCode")}
-              <select
+              <Select
                 aria-label={t("reasonCode")}
                 required
                 value={reasonCode}
                 onChange={(e) => setReasonCode(e.target.value)}
-                className={`${control} mt-2 w-full`}
+                className="mt-1"
               >
                 <option value="">{t("selectReasonCode")}</option>
                 {partialReasons.map((reason) => (
@@ -123,24 +124,24 @@ export function RiderStatusDialogs({ model }: { model: ReturnType<typeof useDisp
                     {reasonLabel(reason)}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
-            {reasons.isError && <p className="mt-2 text-sm text-rose-500">{t("reasonCodesLoadError")}</p>}
+            {reasons.isError && <p role="alert" className="mt-1.5 text-xs text-[var(--color-danger)]">{t("reasonCodesLoadError")}</p>}
             {selectedReason?.noteRequired && (
-              <label className="mt-4 block text-sm font-bold">
+              <label className="form-label form-label--compact mt-3">
                 {t("reasonNote")}
-                <textarea
+                <Textarea
                   aria-label={t("reasonNote")}
                   required
                   value={reasonNote}
                   onChange={(e) => setReasonNote(e.target.value)}
-                  className={`${control} mt-2 w-full`}
+                  className="mt-1"
                 />
               </label>
             )}
-            <label className="mt-5 block text-sm font-bold">
+            <label className="form-label form-label--compact mt-3">
               {t("actualCodCollected")}
-              <input
+              <Input
                 autoFocus
                 type="number"
                 min="0"
@@ -148,18 +149,21 @@ export function RiderStatusDialogs({ model }: { model: ReturnType<typeof useDisp
                 required
                 value={actualCod}
                 onChange={(e) => setActualCod(e.target.value)}
-                className={`${control} mt-2 w-full`}
+                inputMode="decimal"
+                className="mt-1 tabular-nums"
               />
             </label>
             {Number(actualCod) > partial.codAmount && (
-              <p className="mt-2 text-sm text-rose-500">{t("codCannotExceedOriginal")}</p>
+              <p role="alert" className="mt-1.5 text-xs text-[var(--color-danger)]">{t("codCannotExceedOriginal")}</p>
             )}
-            <div className="mt-6 flex justify-end gap-3">
-              <button type="button" onClick={() => setPartial(null)} className={control}>
+            <div className="sticky bottom-0 mt-4 flex justify-end gap-2 border-t border-[var(--color-border)] bg-[var(--color-surface)] pt-3">
+              <Button type="button" variant="outlined" size="compact" onClick={() => setPartial(null)}>
                 {t("cancel")}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="submit"
+                variant="primary"
+                size="compact"
                 disabled={
                   savePartial.isPending ||
                   actualCod === "" ||
@@ -167,14 +171,12 @@ export function RiderStatusDialogs({ model }: { model: ReturnType<typeof useDisp
                   (selectedReason?.noteRequired && !reasonNote.trim()) ||
                   Number(actualCod) > partial.codAmount
                 }
-                className="rounded-lg bg-[#1598ef] px-4 py-2 text-sm font-bold text-white disabled:opacity-50"
               >
                 {savePartial.isPending ? t("loading") : t("save")}
-              </button>
+              </Button>
             </div>
           </form>
-        </div></ModalPortal>
-      )}
+      </Dialog>}
 
 
   </>;

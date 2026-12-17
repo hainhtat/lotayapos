@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp, Link2, RefreshCw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api } from "@/lib/api";
 import { ModalPortal } from "@/components/modal-portal";
+import { Button } from "@/components/ui/button";
 import type { MasterData } from "./dispatch-types";
 
 type Candidate = {
@@ -77,17 +78,16 @@ export function LinkSuggestionsPanel({ enabled, riders }: { enabled: boolean; ri
   const linkedFee = baseFee + Math.max(0, selectedParcels.length - 1) * 1000;
   const suggestionCount = suggestions.data?.groups.length;
   return <>
-    <section aria-labelledby="link-suggestions-title" className="mt-3 rounded-xl border border-sky-200 bg-sky-50/60 p-3 dark:border-sky-800 dark:bg-sky-950/20">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <h3 id="link-suggestions-title" className="flex items-center gap-2 text-sm font-bold"><Link2 aria-hidden="true" size={16} />{t("linkSuggestionsTitle")}</h3>
-          <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{t("linkSuggestionsCompactHelp")}</p>
-          {suggestionCount !== undefined && <p role="status" className="mt-1 text-xs font-semibold text-sky-800 dark:text-sky-200">{t("linkSuggestionsAvailableCount", { count: suggestionCount })}</p>}
+    <section aria-labelledby="link-suggestions-title" className="rounded-lg border border-[var(--color-accent-cyan)]/20 bg-[var(--color-accent-cyan-subtle)]/65 px-2.5 py-1">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <h3 id="link-suggestions-title" className="flex items-center gap-2 text-sm font-bold leading-5"><Link2 aria-hidden="true" size={16} className="text-[var(--color-accent-cyan)]" />{t("linkSuggestionsTitle")}</h3>
+          {suggestionCount !== undefined && <p role="status" className="text-xs font-medium leading-5 text-[var(--color-text-secondary)]">{t("linkSuggestionsAvailableCount", { count: suggestionCount })}</p>}
         </div>
-        {!expanded ? <button type="button" aria-expanded="false" aria-controls="link-suggestions-results" onClick={() => setExpanded(true)} className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-sky-300 px-3 py-1.5 text-xs font-semibold text-sky-800 hover:bg-white/70 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-sky-700 dark:text-sky-200 dark:hover:bg-white/5">{t("reviewLinkSuggestions")}<ChevronDown aria-hidden="true" size={14}/></button>
+        {!expanded ? <Button type="button" variant="outlined" size="compact" aria-expanded="false" aria-controls="link-suggestions-results" onClick={() => setExpanded(true)} className="shrink-0 border-[var(--color-brand)]/30 text-[var(--color-brand-strong)]">{t("reviewLinkSuggestions")}<ChevronDown aria-hidden="true" size={14}/></Button>
           : <div className="flex shrink-0 items-center gap-2">
-            <button type="button" onClick={() => void suggestions.refetch()} disabled={suggestions.isFetching} className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-sky-300 px-3 py-1.5 text-xs font-semibold text-sky-800 disabled:opacity-50 dark:border-sky-700 dark:text-sky-200"><RefreshCw aria-hidden="true" size={13}/>{t("refresh")}</button>
-            <button type="button" aria-expanded="true" aria-controls="link-suggestions-results" onClick={() => setExpanded(false)} className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-white/70 focus-visible:outline-2 focus-visible:outline-sky-500 dark:border-white/15 dark:text-slate-200 dark:hover:bg-white/5">{t("collapseLinkSuggestions")}<ChevronUp aria-hidden="true" size={14}/></button>
+            <Button type="button" variant="outlined" size="compact" onClick={() => void suggestions.refetch()} disabled={suggestions.isFetching}><RefreshCw aria-hidden="true" size={13}/>{t("refresh")}</Button>
+            <Button type="button" variant="secondary" size="compact" aria-expanded="true" aria-controls="link-suggestions-results" onClick={() => setExpanded(false)}>{t("collapseLinkSuggestions")}<ChevronUp aria-hidden="true" size={14}/></Button>
           </div>}
       </div>
       <div id="link-suggestions-results" hidden={!expanded} className="mt-3 border-t border-sky-200 pt-3 dark:border-sky-800">
@@ -99,7 +99,7 @@ export function LinkSuggestionsPanel({ enabled, riders }: { enabled: boolean; ri
           {suggestions.data.groups.map((suggestion) => <article key={suggestion.key} className="rounded-lg border border-slate-200 bg-white p-3 dark:border-white/10 dark:bg-[#181a1d]">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div><p className="text-sm font-semibold">{suggestion.parcels[0]?.customerName}</p><p className="text-xs text-slate-500">{suggestion.normalizedPhone} · {suggestion.shopName} · {t("linkSuggestionParcelCount", { count: suggestion.parcels.length })}</p></div>
-              <button type="button" onClick={() => openReview(suggestion)} className="rounded-md border border-sky-400 px-3 py-1.5 text-xs font-bold text-sky-700 dark:text-sky-300">{t("reviewLinkSuggestion")}</button>
+              <Button type="button" variant="outlined" size="compact" onClick={() => openReview(suggestion)} className="border-sky-400 text-sky-700 dark:text-sky-300">{t("reviewLinkSuggestion")}</Button>
             </div>
           </article>)}
         </div>}

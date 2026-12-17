@@ -1,9 +1,12 @@
 import { useMemo, useRef, useState } from "react";
+import { createIdempotencyKey } from "@/lib/idempotency-key";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, RefreshCw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ModalPortal } from "@/components/modal-portal";
+import { Button } from "@/components/ui/button";
 import { ParcelDetailsButton } from "@/components/parcel-details";
+import { canConfirmPhysicalReturnSelection, canConfirmPhysicalReturnsForRole } from "@/features/dispatch/physical-return-eligibility";
 import { useAuth } from "@/app/auth";
 import { ApiError, api, apiRaw } from "@/lib/api";
 import { hubBusinessDate } from "@/lib/business-date";
@@ -130,14 +133,14 @@ export function ReturnToOsWorkspace() {
 
   const confirmReturns = useMutation({
     mutationFn: () => {
-      returnRequest.current ??= JSON.stringify({ parcelIds: selected, businessDate: returnDate, idempotencyKey: `bulk-return-${crypto.randomUUID()}` });
-      return api("/finance/os-returns/receive-bulk", { method: "POST", body: returnRequest.current });
+      returnRequest.current ??= JSON.stringify({ parcelIds: selected, businessDate: returnDate, idempotencyKey: `bulk-return-${createIdempotencyKey()}` });
+      return api<{ updatedCount: number }>("/finance/os-returns/receive-bulk", { method: "POST", body: returnRequest.current });
     },
-    onSuccess: async () => {
+    onSuccess: async (response) => {
       returnRequest.current = null;
       setReturnOpen(false);
       setSelected([]);
-      setMessage(t("osReturnReceived"));
+      setMessage(t("osReturnReceivedCount", { count: response.data.updatedCount }));
       await Promise.all(["operations-return-queue", "os-accounts", "ledger", "dashboard"].map((key) => queryClient.invalidateQueries({ queryKey: [key] })));
     },
     onError: (error) => {
@@ -148,7 +151,7 @@ export function ReturnToOsWorkspace() {
   const confirmPaidReceipt = useMutation({
     mutationFn: () => {
       if (!paidReceiptParcel) throw new Error("No paid-to-OS parcel selected");
-      paidReceiptRequest.current ??= JSON.stringify({ businessDate: paidReceiptDate, idempotencyKey: `paid-to-os-received-${crypto.randomUUID()}` });
+      paidReceiptRequest.current ??= JSON.stringify({ businessDate: paidReceiptDate, idempotencyKey: `paid-to-os-received-${createIdempotencyKey()}` });
       return api(`/operations/parcels/${paidReceiptParcel.id}/paid-to-os/confirm`, { method: "POST", body: paidReceiptRequest.current });
     },
     onSuccess: async () => {
@@ -164,9 +167,11 @@ export function ReturnToOsWorkspace() {
 
   const physical = returns.data ?? [];
   const paidCount = paidToOs.data?.parcelCount ?? 0;
-  const canConfirm = ["SUPERADMIN", "OPERATIONS_MANAGER", "FINANCE", "DISPATCHER"].includes(user?.role ?? "");
+  const canConfirm = canConfirmPhysicalReturnsForRole(user?.role);
   const canConfirmPaid = ["SUPERADMIN", "OPERATIONS_MANAGER", "FINANCE"].includes(user?.role ?? "");
   const allPhysicalSelected = physical.length > 0 && physical.every((parcel) => selected.includes(parcel.id));
+  const selectedPhysicalReturns = physical.filter((parcel) => selected.includes(parcel.id));
+  const canConfirmSelectedReturns = canConfirm && canConfirmPhysicalReturnSelection(selectedPhysicalReturns, selected.length);
 
   return <div className="mx-auto max-w-[1500px]">
     <div className="flex flex-wrap items-end justify-between gap-3">
@@ -184,7 +189,7 @@ export function ReturnToOsWorkspace() {
     <section className="mt-5 rounded-2xl border border-black/5 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-[#181a1d]">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div><h2 className="font-display text-lg font-bold">{t("osHandoverParcels")}</h2><p className="mt-1 text-sm text-slate-500">{t("osHandoverParcelsHelp")}</p></div>
-        {canConfirm && <button type="button" disabled={!selected.length} onClick={() => { confirmReturns.reset(); setReturnOpen(true); }} className={`${control} font-bold disabled:opacity-40`}>{t("confirmReturnedToOs")}</button>}
+        {canConfirmSelectedReturns && <Button type="button" variant="outlined" size="compact" onClick={() => { confirmReturns.reset(); setReturnOpen(true); }}>{t("recordPhysicalReceiptByOs")}</Button>}
       </div>
       <p className="mt-4 text-xs text-slate-500">{t("paidToOsFilterHelp")}</p>
       <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -210,7 +215,7 @@ export function ReturnToOsWorkspace() {
       <button type="button" disabled={download.isPending || (!selected.length && !paidCount)} onClick={() => download.mutate()} className="flex items-center gap-2 rounded-xl bg-sky-600 px-5 py-3 text-sm font-bold text-white disabled:opacity-40"><Download size={16}/>{t(download.isPending ? "loading" : "downloadCombinedOsHandover")}</button>
     </div>
 
-    {returnOpen && <ModalPortal><div className="fixed inset-0 z-[100] grid place-items-center bg-black/55 p-4"><form role="dialog" aria-modal="true" aria-labelledby="return-bulk-title" onSubmit={(event) => { event.preventDefault(); if (!confirmReturns.isPending) confirmReturns.mutate(); }} className="relative w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl dark:bg-[#181a1d]"><button type="button" aria-label={t("close")} onClick={() => setReturnOpen(false)} className="absolute right-4 top-4 p-2"><X size={18}/></button><h2 id="return-bulk-title" className="text-xl font-bold">{t("confirmReturnedToOs")}</h2><p className="mt-3 text-sm text-slate-500">{t("confirmReturnedToOsHelp", { count: selected.length })}</p><label className="mt-4 block text-sm font-bold">{t("businessDate")}<input required type="date" value={returnDate} onChange={(event) => setReturnDate(event.target.value)} className={`${control} mt-1 w-full`}/></label>{confirmReturns.isError && <p role="alert" className="mt-3 text-sm text-rose-600">{confirmReturns.error instanceof Error ? confirmReturns.error.message : t("loadError")}</p>}<div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setReturnOpen(false)} className={control}>{t("cancel")}</button><button disabled={confirmReturns.isPending} className="rounded-lg bg-sky-600 px-4 py-2 font-bold text-white disabled:opacity-40">{t(confirmReturns.isPending ? "loading" : "confirmReturnedToOs")}</button></div></form></div></ModalPortal>}
+    {returnOpen && <ModalPortal><div className="fixed inset-0 z-[100] grid place-items-center bg-black/55 p-4"><form role="dialog" aria-modal="true" aria-labelledby="return-bulk-title" onSubmit={(event) => { event.preventDefault(); if (!confirmReturns.isPending) confirmReturns.mutate(); }} className="relative w-full max-w-lg rounded-2xl bg-white p-5 shadow-xl dark:bg-[#181a1d]"><button type="button" aria-label={t("close")} onClick={() => setReturnOpen(false)} className="absolute right-3 top-3 grid size-10 place-items-center rounded-lg text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/10"><X size={18}/></button><h2 id="return-bulk-title" className="pr-10 text-lg font-bold">{t("confirmPhysicalReturnReceipt")}</h2><p className="mt-2 text-sm text-slate-500">{t("confirmPhysicalReturnReceiptHelp", { count: selected.length })}</p><p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-slate-600 dark:bg-amber-950/30 dark:text-slate-300">{t("physicalReturnWorkflowDistinction")}</p><label className="mt-3 block text-xs font-semibold">{t("businessDate")}<input required type="date" value={returnDate} onChange={(event) => setReturnDate(event.target.value)} className={`${control} mt-1 w-full`}/></label>{confirmReturns.isError && <p role="alert" className="mt-3 text-sm text-rose-600">{confirmReturns.error instanceof Error ? confirmReturns.error.message : t("loadError")}</p>}<div className="mt-4 flex justify-end gap-2"><Button type="button" variant="outlined" size="compact" onClick={() => setReturnOpen(false)}>{t("cancel")}</Button><Button type="submit" variant="primary" size="compact" disabled={confirmReturns.isPending}>{t(confirmReturns.isPending ? "loading" : "confirmPhysicalReturnReceipt")}</Button></div></form></div></ModalPortal>}
     {paidReceiptParcel && <ModalPortal><div className="fixed inset-0 z-[100] grid place-items-center bg-black/55 p-4"><form role="dialog" aria-modal="true" aria-labelledby="paid-receipt-title" onSubmit={(event) => { event.preventDefault(); if (!confirmPaidReceipt.isPending) confirmPaidReceipt.mutate(); }} className="relative w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl dark:bg-[#181a1d]"><button type="button" aria-label={t("close")} onClick={() => setPaidReceiptParcel(null)} className="absolute right-4 top-4 p-2"><X size={18}/></button><h2 id="paid-receipt-title" className="text-xl font-bold">{t("confirmPaidToOsReceived")}</h2><p className="mt-3 text-sm text-slate-500">{t("confirmPaidToOsReceivedHelp", { tracking: paidReceiptParcel.trackingNumber, amount: money(paidReceiptParcel.amount) })}</p><label className="mt-4 block text-sm font-bold">{t("businessDate")}<input required type="date" value={paidReceiptDate} onChange={(event) => { paidReceiptRequest.current = null; setPaidReceiptDate(event.target.value); }} className={`${control} mt-1 w-full`}/></label>{confirmPaidReceipt.isError && <p role="alert" className="mt-3 text-sm text-rose-600">{confirmPaidReceipt.error instanceof Error ? confirmPaidReceipt.error.message : t("loadError")}</p>}<div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setPaidReceiptParcel(null)} className={control}>{t("cancel")}</button><button disabled={confirmPaidReceipt.isPending} className="rounded-lg bg-sky-600 px-4 py-2 font-bold text-white disabled:opacity-40">{t(confirmPaidReceipt.isPending ? "loading" : "confirmPaidToOsReceived")}</button></div></form></div></ModalPortal>}
   </div>;
 }

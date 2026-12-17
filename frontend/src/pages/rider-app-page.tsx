@@ -44,7 +44,7 @@ export function RiderAppPage(){
   return (
     <main className="min-h-screen bg-[radial-gradient(circle_at_top,_rgba(21,152,239,0.24),_transparent_34%),linear-gradient(180deg,#0b1220_0%,#0f172a_32%,#f8fafc_32%,#f8fafc_100%)] px-4 py-6">
       <div className="mx-auto grid w-full max-w-6xl gap-6 lg:grid-cols-[0.95fr_1.05fr]">
-        <section className="relative overflow-hidden rounded-[2rem] bg-[#0f172a] p-8 text-white shadow-[0_28px_100px_rgba(15,23,42,0.38)]">
+        <section className="relative overflow-hidden rounded-2xl bg-[#0f172a] p-8 text-white shadow-[0_28px_100px_rgba(15,23,42,0.38)]">
           <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-cyan-300 via-sky-400 to-blue-500" />
           <div className="absolute -right-20 top-6 h-56 w-56 rounded-full bg-cyan-400/20 blur-3xl" />
           <div className="absolute -bottom-20 left-8 h-56 w-56 rounded-full bg-blue-500/20 blur-3xl" />
@@ -86,7 +86,7 @@ export function RiderAppPage(){
           <p className="relative mt-8 text-xs leading-6 text-slate-400">{t("riderAppSecurityNoteBody")}</p>
         </section>
 
-        <section className="rounded-[2rem] bg-white p-8 shadow-[0_28px_100px_rgba(15,23,42,0.12)] ring-1 ring-slate-200/80">
+        <section className="rounded-2xl bg-white p-8 shadow-[0_28px_100px_rgba(15,23,42,0.12)] ring-1 ring-slate-200/80">
           <div className="inline-flex items-center gap-2 rounded-full bg-slate-900 px-3 py-1 text-xs font-bold uppercase tracking-[0.24em] text-white">
             <Download size={13} />
             {t("riderAppDownloadBadge")}
@@ -118,7 +118,7 @@ export function RiderAppPage(){
           </div>
 
           {iosDownloadUrl ? (
-            <div className="mt-6 rounded-[1.5rem] border border-slate-200 bg-slate-50 p-5">
+            <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 p-5">
               <p className="text-sm font-semibold text-slate-900">{t("downloadIosApp")}</p>
               <a href={iosDownloadUrl} target="_blank" rel="noreferrer" className="mt-2 inline-flex text-sm font-bold text-[#0787df] hover:underline">
                 {iosDownloadUrl}
@@ -126,7 +126,7 @@ export function RiderAppPage(){
             </div>
           ) : null}
 
-          <div className="mt-6 rounded-[1.5rem] border border-slate-200 bg-slate-50 p-5">
+          <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 p-5">
             <p className="text-sm font-semibold text-slate-900">{t("riderAppInstallTitle")}</p>
             <p className="mt-2 text-sm leading-6 text-slate-600">{t("riderAppInstallHelp")}</p>
             <p className="mt-2 text-xs leading-6 text-slate-400">{t("riderApkInstallHint")} {year}</p>

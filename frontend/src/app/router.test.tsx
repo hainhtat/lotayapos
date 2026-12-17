@@ -19,7 +19,7 @@ function findRouteElement(routes: typeof router.routes, path: string): ReactNode
 }
 
 describe("operations router", () => {
-  it("redirects /operations to dispatch and preserves the query string", async () => {
+  it("redirects /operations to dispatch and preserves its query and hash", async () => {
     const operationsElement = findRouteElement(router.routes, "operations");
     expect(operationsElement).toBeTruthy();
 
@@ -28,7 +28,7 @@ describe("operations router", () => {
         { path: "/operations", element: operationsElement },
         { path: "/operations/dispatch", element: <div>dispatch-destination</div> },
       ],
-      { initialEntries: ["/operations?batchId=batch-7&assignmentStatus=UNASSIGNED"] },
+      { initialEntries: ["/operations?batchId=batch-7&assignmentStatus=UNASSIGNED#failed"] },
     );
 
     render(<RouterProvider router={memoryRouter} />);
@@ -36,8 +36,31 @@ describe("operations router", () => {
     await waitFor(() => expect(screen.getByText("dispatch-destination")).toBeInTheDocument());
     expect(memoryRouter.state.location.pathname).toBe("/operations/dispatch");
     expect(memoryRouter.state.location.search).toBe("?batchId=batch-7&assignmentStatus=UNASSIGNED");
+    expect(memoryRouter.state.location.hash).toBe("#failed");
   });
 });
+
+describe("settings route compatibility", () => {
+  it("redirects /settings to Locations while preserving query and hash state", async () => {
+    const settingsElement = findRouteElement(router.routes, "settings");
+    expect(settingsElement).toBeTruthy();
+    const memoryRouter = createMemoryRouter(
+      [
+        { path: "/settings", element: settingsElement },
+        { path: "/settings/locations", element: <div>locations-destination</div> },
+      ],
+      { initialEntries: ["/settings?hubId=hub-7#fees"] },
+    );
+
+    render(<RouterProvider router={memoryRouter} />);
+
+    await waitFor(() => expect(screen.getByText("locations-destination")).toBeInTheDocument());
+    expect(memoryRouter.state.location.pathname).toBe("/settings/locations");
+    expect(memoryRouter.state.location.search).toBe("?hubId=hub-7");
+    expect(memoryRouter.state.location.hash).toBe("#fees");
+  });
+});
+
 
 describe("failed lazy route loading", () => {
   it("shows a reload action instead of React Router's raw exception page", async () => {

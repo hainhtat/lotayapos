@@ -5,6 +5,9 @@ export type DispatchFilters = {
   batchId: string;
   riderId: string;
   assignmentStatus: string;
+  /** Comma-delimited township master-data IDs for the additive multi-select filter. */
+  townshipIds: string;
+  /** Legacy scalar text filter retained for existing shared links. */
   township: string;
   trackingNumber: string;
   orderId: string;
@@ -18,7 +21,7 @@ export type DispatchFilters = {
 };
 
 export const emptyDispatchFilters: DispatchFilters = {
-  queue: "", q: "", shopId: "", batchId: "", riderId: "", assignmentStatus: "", township: "",
+  queue: "", q: "", shopId: "", batchId: "", riderId: "", assignmentStatus: "", townshipIds: "", township: "",
   trackingNumber: "", orderId: "", customerName: "", status: "", showCompleted: "", from: "", to: "",
   sortBy: "", sortDirection: "",
 };

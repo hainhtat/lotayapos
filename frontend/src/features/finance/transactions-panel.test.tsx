@@ -49,6 +49,7 @@ describe("TransactionsPanel", () => {
     expect(screen.getAllByText("25,000 MMK").length).toBeGreaterThan(0);
     expect(screen.getByText("Current balances, shown for context. They are not wallet cash movements or historical totals for the selected dates.")).toBeInTheDocument();
     expect(screen.getByText("10,000 MMK")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View OS accounts and returns" })).toHaveAttribute("href", "/finance?tab=settlements#os-pending-returns");
   });
 
   it("filters the record without changing the full wallet summary and expands a row", async () => {

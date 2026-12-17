@@ -8,6 +8,21 @@ import { hubBusinessDate } from "@/lib/business-date";
 import { manifestStatusList } from "@/lib/manifest-filters";
 import { OperationsPage } from "./operations-page";
 
+if (typeof HTMLDialogElement !== "undefined" && !HTMLDialogElement.prototype.showModal) {
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true,
+    value(this: HTMLDialogElement) { this.setAttribute("open", ""); },
+  });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", {
+    configurable: true,
+    value(this: HTMLDialogElement) {
+      if (!this.open) return;
+      this.removeAttribute("open");
+      this.dispatchEvent(new Event("close"));
+    },
+  });
+}
+
 const apiMock = vi.hoisted(() => vi.fn());
 const apiRawMock = vi.hoisted(() => vi.fn());
 const authState = vi.hoisted(() => ({ role: "OPERATIONS_MANAGER" }));
@@ -61,6 +76,7 @@ function renderReturnsPage() {
 
 describe("OperationsPage", () => {
   beforeEach(() => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
     authState.role = "OPERATIONS_MANAGER";
     apiMock.mockReset();
     apiRawMock.mockReset();
@@ -73,6 +89,34 @@ describe("OperationsPage", () => {
     expect(screen.getByRole("heading", { name: "Return to OS" })).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Dispatch work queues" })).not.toBeInTheDocument();
     await waitFor(() => expect(apiRawMock).toHaveBeenCalledWith(expect.stringMatching(/^\/parcels\?queue=return-to-os/)));
+  });
+
+  it("keeps the overdue queue count without rendering the persistent overdue alert banner", async () => {
+    mockParcelList([]);
+    apiRawMock.mockImplementation((path: string) => path.startsWith("/operations/parcels/overdue-unsent")
+      ? Promise.resolve({ json: async () => ({ data: [], pagination: { total: 4 } }) })
+      : Promise.resolve({ json: async () => ({ data: [], pagination: { page: 1, pageSize: 100, total: 0, totalPages: 1 } }) }));
+    apiMock.mockResolvedValue({ data: [] });
+    renderPage();
+    expect(await screen.findByRole("button", { name: "3+ days in hand 4" })).toBeInTheDocument();
+    expect(screen.queryByText("Parcels held for 3+ days")).not.toBeInTheDocument();
+  });
+
+  it("keeps desktop secondary filters collapsed until requested", async () => {
+    mockParcelList([]);
+    apiMock.mockResolvedValue({ data: [] });
+    renderPage();
+    expect(screen.queryByRole("group", { name: "Date range" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "More filters" }));
+    expect(screen.getByRole("group", { name: "Date range" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Batch" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Township, 0 selected" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Online shop" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Assignment" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: /Show delivered and returned/ })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Tracking" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "OS Order ID" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Customer" })).not.toBeInTheDocument();
   });
 
   it("keeps Dispatch usable when the batch list arrives inside an items object", async () => {
@@ -88,6 +132,35 @@ describe("OperationsPage", () => {
     fireEvent.click(screen.getByText("More filters"));
     expect(await screen.findByRole("option", { name: "October · Shop" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "Dispatch queue" })).toBeInTheDocument();
+  });
+
+  it("keeps the mobile filter dialog open during filter navigation and supports accessible dismissal", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 375 });
+    mockParcelList([]);
+    apiMock.mockImplementation((path: string) => Promise.resolve({ data: path === "/master-data" ? { shops: [], riders: [] } : [] }));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "More filters" }));
+    let dialog = await screen.findByRole("dialog", { name: "More filters" });
+    expect((dialog as HTMLDialogElement).open).toBe(true);
+    fireEvent.change(within(dialog).getByRole("combobox", { name: "Status" }), { target: { value: "FAILED" } });
+    await waitFor(() => expect(apiRawMock).toHaveBeenCalledWith(expect.stringMatching(/status=FAILED/)));
+    dialog = await screen.findByRole("dialog", { name: "More filters" });
+    expect((dialog as HTMLDialogElement).open).toBe(true);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Apply filters" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "More filters" })).not.toBeInTheDocument());
+
+    fireEvent.click(await screen.findByRole("button", { name: /More filters/ }));
+    dialog = await screen.findByRole("dialog", { name: "More filters" });
+    fireEvent(dialog, new Event("cancel", { bubbles: true, cancelable: true }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "More filters" })).not.toBeInTheDocument());
+
+    fireEvent.click(await screen.findByRole("button", { name: /More filters/ }));
+    dialog = await screen.findByRole("dialog", { name: "More filters" });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+    fireEvent(window, new Event("resize"));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "More filters" })).not.toBeInTheDocument());
   });
 
   it("preserves active filters while switching queues and clears all filters without leaving the queue", async () => {
@@ -111,11 +184,78 @@ describe("OperationsPage", () => {
     });
   });
 
+  it("stages advanced filters until Apply and clears only the advanced draft until applied", async () => {
+    mockParcelList([]);
+    apiMock.mockImplementation((path: string) => Promise.resolve({
+      data: path === "/master-data" ? { shops: [], riders: [] }
+        : path === "/master-data/locations/townships" ? [{ id: "hlaing", nameEn: "Hlaing" }, { id: "inseIn", nameEn: "Insein" }]
+          : [],
+    }));
+    renderPage("/operations/dispatch?queue=with-riders&status=FAILED");
+
+    fireEvent.click(screen.getByRole("button", { name: /More filters/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Township, 0 selected" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Hlaing" }));
+    expect(screen.getByRole("group", { name: "Active filters" })).not.toHaveTextContent("Hlaing");
+    expect(apiRawMock.mock.calls.some(([path]) => String(path).includes("townshipIds=hlaing"))).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear advanced filters" }));
+    expect(screen.getByRole("button", { name: "Township, 0 selected" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Active filters" })).not.toHaveTextContent("Hlaing");
+    expect(apiRawMock.mock.calls.some(([path]) => String(path).includes("townshipIds=hlaing"))).toBe(false);
+    expect(apiRawMock.mock.calls.some(([path]) => String(path).includes("status=FAILED"))).toBe(true);
+
+    fireEvent.change(await screen.findByRole("searchbox", { name: "Township: Search townships" }), { target: { value: "Insein" } });
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Insein" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+    await waitFor(() => {
+      const request = apiRawMock.mock.calls.filter(([path]) => path.startsWith("/parcels?")).at(-1)?.[0] as string;
+      const params = new URLSearchParams(request.split("?")[1]);
+      expect(params.get("townshipIds")).toBe("inseIn");
+      expect(params.get("status")).toBe("FAILED");
+      expect(params.get("queue")).toBe("with-riders");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /More filters/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear advanced filters" }));
+    expect(apiRawMock.mock.calls.some(([path]) => String(path).includes("townshipIds=inseIn"))).toBe(true);
+    expect(screen.getByRole("group", { name: "Active filters" })).toHaveTextContent("Township: Insein");
+    fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+    await waitFor(() => {
+      const request = apiRawMock.mock.calls.filter(([path]) => path.startsWith("/parcels?")).at(-1)?.[0] as string;
+      const params = new URLSearchParams(request.split("?")[1]);
+      expect(params.has("township")).toBe(false);
+      expect(params.get("status")).toBe("FAILED");
+      expect(params.get("queue")).toBe("with-riders");
+    });
+  });
+
+  it("removes one active filter chip while preserving other URL-backed filters", async () => {
+    mockParcelList([]);
+    apiMock.mockImplementation((path: string) => Promise.resolve({ data: path === "/master-data" ? { shops: [], riders: [] } : [] }));
+    renderPage("/operations/dispatch?queue=with-riders&shopId=shop-1&status=FAILED");
+
+    expect(await screen.findByRole("group", { name: "Active filters" })).toHaveTextContent("Status: FAILED");
+    expect(screen.getByRole("group", { name: "Active filters" })).toHaveTextContent("Online shop: shop-1");
+    fireEvent.click(screen.getByRole("button", { name: "Clear Status filter" }));
+
+    await waitFor(() => {
+      const request = apiRawMock.mock.calls.filter(([path]) => path.startsWith("/parcels?")).at(-1)?.[0] as string;
+      const params = new URLSearchParams(request.split("?")[1]);
+      expect(params.has("status")).toBe(false);
+      expect(params.get("shopId")).toBe("shop-1");
+      expect(params.get("queue")).toBe("with-riders");
+    });
+    expect(screen.getByRole("group", { name: "Active filters" })).not.toHaveTextContent("Status: FAILED");
+    expect(screen.getByRole("group", { name: "Active filters" })).toHaveTextContent("Online shop: shop-1");
+  });
+
   it("groups the date range accessibly and preserves both dates when other filters change", async () => {
     mockParcelList([]);
     apiMock.mockResolvedValue({ data: [] });
     renderPage("/operations/dispatch?from=2026-12-01&to=2026-12-08");
 
+    fireEvent.click(screen.getByRole("button", { name: /More filters/ }));
     const range = screen.getByRole("group", { name: "Date range" });
     expect(within(range).getByLabelText("From date")).toHaveValue("2026-12-01");
     expect(within(range).getByLabelText("To date")).toHaveValue("2026-12-08");
@@ -134,6 +274,8 @@ describe("OperationsPage", () => {
       for (const width of [1600, 1280, 1024, 800, 390]) {
         Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
         fireEvent(window, new Event("resize"));
+        if (width < 640) fireEvent.click(screen.getByRole("button", { name: /More filters/ }));
+        else if (!screen.getByRole("button", { name: /More filters/ }).getAttribute("aria-expanded")?.includes("true")) fireEvent.click(screen.getByRole("button", { name: /More filters/ }));
         expect(within(screen.getByRole("group", { name: "Date range" })).getByLabelText("From date")).toHaveValue("2026-12-01");
         expect(within(screen.getByRole("group", { name: "Date range" })).getByLabelText("To date")).toHaveValue("2026-12-08");
       }
@@ -225,14 +367,20 @@ describe("OperationsPage", () => {
 
   it("includes completed parcels through the checkbox and keeps status filtering consistent", async () => {
     mockParcelList([]); apiMock.mockResolvedValue({ data: [] }); renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "More filters" }));
     const checkbox = screen.getByRole("checkbox", { name: "Show delivered and returned parcels" });
     expect(checkbox).not.toBeChecked();
     await waitFor(() => expect(apiRawMock).toHaveBeenCalledWith(expect.stringContaining("excludeCompleted=true")));
     fireEvent.click(checkbox);
+    expect(apiRawMock.mock.calls.some(([path]) => String(path).includes("excludeCompleted=false"))).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
     await waitFor(() => expect(apiRawMock).toHaveBeenCalledWith(expect.stringContaining("excludeCompleted=false")));
     fireEvent.change(screen.getByLabelText("Status", { selector: "select" }), { target: { value: "DELIVERED" } });
     await waitFor(() => expect(apiRawMock).toHaveBeenCalledWith(expect.stringMatching(/status=DELIVERED.*excludeCompleted=false/)));
-    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByRole("button", { name: /More filters/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Show delivered and returned parcels" }));
+    expect(screen.getByLabelText("Status", { selector: "select" })).toHaveValue("DELIVERED");
+    fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
     expect(screen.getByLabelText("Status", { selector: "select" })).toHaveValue("");
     await waitFor(() => expect(apiRawMock).toHaveBeenCalledWith(expect.stringContaining("excludeCompleted=true")));
   });
@@ -619,6 +767,7 @@ describe("OperationsPage", () => {
       return Promise.resolve({ data: [] });
     });
     renderPage();
+    fireEvent.click(screen.getByRole("button", { name: "More filters" }));
     await waitFor(() => {
       expect(screen.getByRole("option", { name: "SNMD 11.08.2026 · SNMD" })).toBeInTheDocument();
     });
@@ -864,6 +1013,7 @@ describe("OperationsPage", () => {
     await waitFor(() =>
       expect(apiRawMock).toHaveBeenCalledWith(expect.stringMatching(/^\/parcels\?.*batchId=batch-7/)),
     );
+    fireEvent.click(screen.getByRole("button", { name: /More filters/ }));
     await waitFor(() => expect(screen.getByLabelText("Batch")).toHaveValue("batch-7"));
   });
 
@@ -1081,14 +1231,17 @@ describe("OperationsPage", () => {
     apiMock.mockImplementation((path: string) => Promise.resolve({ data: path === "/master-data" ? { shops: [], riders: [] } : [] }));
     renderPage();
     await screen.findByText("OS-1");
-    fireEvent.click(await screen.findByRole("button", { name: "OS Order ID" }));
+    fireEvent.click(within(await screen.findByRole("table")).getByRole("button", { name: "OS Order ID" }));
     await waitFor(() => expect(apiRawMock).toHaveBeenCalledWith(expect.stringMatching(/sortBy=orderId&sortDirection=asc/)));
-    expect(await screen.findByRole("columnheader", { name: "OS Order ID" })).toHaveAttribute("aria-sort", "ascending");
+    let table = await screen.findByRole("table");
+    expect(within(table).getByRole("columnheader", { name: /OS Order ID/ })).toHaveAttribute("aria-sort", "ascending");
     fireEvent.click(await screen.findByRole("button", { name: "Next" }));
     await waitFor(() => expect(apiRawMock).toHaveBeenCalledWith(expect.stringMatching(/sortBy=orderId&sortDirection=asc&page=2/)));
-    fireEvent.click(await screen.findByRole("button", { name: "OS Order ID" }));
+    table = await screen.findByRole("table");
+    fireEvent.click(within(table).getByRole("button", { name: "OS Order ID" }));
     await waitFor(() => expect(apiRawMock).toHaveBeenCalledWith(expect.stringMatching(/sortBy=orderId&sortDirection=desc&page=1/)));
-    expect(await screen.findByRole("columnheader", { name: "OS Order ID" })).toHaveAttribute("aria-sort", "descending");
+    table = await screen.findByRole("table");
+    expect(within(table).getByRole("columnheader", { name: /OS Order ID/ })).toHaveAttribute("aria-sort", "descending");
   });
 
   it("uses one debounced URL-backed parcel search and keeps shop filters combined", async () => {
@@ -1240,16 +1393,15 @@ describe("OperationsPage", () => {
       expect(params.get("shopId")).toBe("shop-1");
       expect(params.get("queue")).toBe("with-riders");
     }, { timeout: 3000 });
-    expect(screen.getByText("OS Order ID: LEGACY-ORDER")).toBeVisible();
-    expect(screen.getByText("Customer: Legacy Customer")).toBeVisible();
-    expect(screen.getByText("Township: Hlaing")).toBeVisible();
+    expect(screen.getByRole("group", { name: "Active filters" })).toHaveTextContent("OS Order ID: LEGACY-ORDER");
+    expect(screen.getByRole("group", { name: "Active filters" })).toHaveTextContent("Customer: Legacy Customer");
+    expect(screen.getByRole("group", { name: "Active filters" })).toHaveTextContent("Township: Hlaing");
 
-    const advancedFilters = screen.getByText("More filters");
-    const advancedFilterDetails = advancedFilters.closest("details");
-    expect(advancedFilterDetails).toHaveAttribute("open");
+    const advancedFilters = screen.getByRole("button", { name: /More filters/ });
+    expect(advancedFilters).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(advancedFilters);
-    await waitFor(() => expect(advancedFilterDetails).not.toHaveAttribute("open"));
-    expect(screen.getByText("OS Order ID: LEGACY-ORDER")).toBeVisible();
+    expect(advancedFilters).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("group", { name: "Active filters" })).toHaveTextContent("OS Order ID: LEGACY-ORDER");
 
     fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
     await waitFor(() => {
@@ -1262,7 +1414,7 @@ describe("OperationsPage", () => {
       expect(params.has("township")).toBe(false);
       expect(params.has("shopId")).toBe(false);
     });
-    expect(screen.queryByText("OS Order ID: LEGACY-ORDER")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Active filters" })).not.toBeInTheDocument();
   });
 
   it("offers a previewed void only for eligible parcels and authorized roles", async () => {

@@ -610,6 +610,21 @@ describe("protected API contracts", () => {
     expect(response.status).toBe(400);
     expect(response.body.error.code).toBe("VALIDATION_ERROR");
   });
+  test("accepts additive comma-separated township IDs and validates their bounds", async () => {
+    const authorization = `Bearer ${token("OPERATIONS_MANAGER")}`;
+    const valid = await request(app)
+      .get("/api/v1/parcels?townshipIds=township-a%2Ctownship-b&pageSize=10")
+      .set("Authorization", authorization);
+    expect(valid.status).toBe(200);
+
+    for (const townshipIds of ["", "township-a,,township-b", "township-a,township-a", Array.from({ length: 51 }, (_, index) => `township-${index}`).join(",")]) {
+      const invalid = await request(app)
+        .get(`/api/v1/parcels?townshipIds=${encodeURIComponent(townshipIds)}`)
+        .set("Authorization", authorization);
+      expect(invalid.status).toBe(400);
+      expect(invalid.body.error.code).toBe("VALIDATION_ERROR");
+    }
+  });
 
   test("rejects unknown parcel sort fields and directions", async () => {
     for (const query of ["sortBy=updatedAt", "sortBy=codAmount&sortDirection=sideways"]) {

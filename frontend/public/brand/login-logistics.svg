@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 620" fill="none">
+  <title>Lotaya delivery operations illustration</title>
+  <path d="M115 496c-44-47-58-112-30-176C130 205 270 114 414 109c141-5 282 66 338 184 48 103 10 187-55 228-122 76-483 74-582-25Z" fill="#E8E5FF"/>
+  <circle cx="709" cy="133" r="57" fill="#D9F1FF"/>
+  <circle cx="179" cy="142" r="12" fill="#B9AFFF"/>
+  <circle cx="746" cy="421" r="9" fill="#9FDCFF"/>
+  <path d="M148 404c62-61 139-94 223-94 61 0 97 18 157 18 48 0 91-18 139-54" stroke="#8D7BEA" stroke-width="4" stroke-linecap="round" stroke-dasharray="1 13"/>
+  <circle cx="148" cy="404" r="11" fill="white" stroke="#8D7BEA" stroke-width="4"/>
+  <circle cx="667" cy="274" r="11" fill="white" stroke="#8D7BEA" stroke-width="4"/>
+
+  <!-- Floating delivery status card -->
+  <g filter="url(#shadowA)">
+    <rect x="554" y="72" width="239" height="117" rx="20" fill="white"/>
+    <rect x="574" y="93" width="41" height="41" rx="13" fill="#E7F5FF"/>
+    <path d="M584 106h21v15h-21zM588 102h13v4h-13zM588 121v4m13-4v4" stroke="#0075C9" stroke-width="2.5" stroke-linejoin="round"/>
+    <path d="M628 102h115" stroke="#DCE4ED" stroke-width="7" stroke-linecap="round"/>
+    <path d="M628 121h79" stroke="#EDF0F5" stroke-width="7" stroke-linecap="round"/>
+    <rect x="574" y="151" width="198" height="7" rx="3.5" fill="#E8F6ED"/>
+    <rect x="574" y="151" width="136" height="7" rx="3.5" fill="#31A46C"/>
+  </g>
+
+  <!-- Parcel stack -->
+  <g filter="url(#shadowB)">
+    <path d="m610 374 72-39 73 39-72 41-73-41Z" fill="#F4B96F"/>
+    <path d="m610 374 73 41v83l-73-42v-82Z" fill="#D98E48"/>
+    <path d="m683 415 72-41v83l-72 41v-83Z" fill="#E9A85D"/>
+    <path d="m650 353 73 40v29l-73-41v-28Z" fill="#FFE0AC"/>
+    <path d="M671 412v37" stroke="#FFF2D9" stroke-width="12"/>
+    <rect x="692" y="435" width="42" height="24" rx="5" fill="#FFF8EB"/>
+    <path d="M700 443h25m-25 7h16" stroke="#C68E56" stroke-width="2.5" stroke-linecap="round"/>
+  </g>
+
+  <!-- Scooter and rider -->
+  <g filter="url(#shadowB)">
+    <circle cx="260" cy="466" r="39" fill="#25364A"/>
+    <circle cx="260" cy="466" r="19" fill="#EAF1F8"/>
+    <circle cx="431" cy="466" r="39" fill="#25364A"/>
+    <circle cx="431" cy="466" r="19" fill="#EAF1F8"/>
+    <path d="m260 466 54-63 50 63h-104l-33-48h59l33-57" stroke="#1689D1" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M347 408h52l32 58h-67l-26-32" fill="#83D4E9"/>
+    <path d="M395 400h29l16 12" stroke="#25364A" stroke-width="8" stroke-linecap="round"/>
+    <path d="m320 402-11-34 34-46 49 13 29 60-35 20-39-17-12 27-30-11 15-27Z" fill="#0098FF"/>
+    <path d="m363 338 31-6 19 27-19 19-30-17-18 34-31-13 21-41 27-3Z" fill="#0875B8"/>
+    <path d="m341 319 14-37 39 3 20 30-29 19-33-15-11 16-20-16 20-20Z" fill="#25364A"/>
+    <path d="M348 302c-4-23 9-42 31-47 22-5 40 8 45 30l-3 13-21-11-26 20-19 3-7-8Z" fill="#F0B58E"/>
+    <path d="M342 302c-5-26 9-51 35-58 24-6 46 8 52 34l-2 11-15-14-30 2-14 22-17 6-9-3Z" fill="#283D59"/>
+    <path d="m365 294 42-17" stroke="#D3ECFF" stroke-width="5" stroke-linecap="round"/>
+    <path d="m391 359 34 13 17 26-34 11-33-18" fill="#F0B58E"/>
+    <path d="m404 398 25 10 16-14 14 8-19 29-38-12" fill="#25364A"/>
+    <path d="m327 379-36 30 15 16 39-23" fill="#F0B58E"/>
+    <path d="m297 406-18 10-2 13 23 7 13-16" fill="#25364A"/>
+    <!-- Delivery box on the rear rack -->
+    <path d="m223 361 43-24 46 24-45 26-44-26Z" fill="#F4B96F"/>
+    <path d="m223 361 44 26v42l-44-26v-42Z" fill="#D98E48"/>
+    <path d="m267 387 45-26v42l-45 26v-42Z" fill="#E9A85D"/>
+    <path d="m248 347 44 25v14l-44-25v-14Z" fill="#FFE0AC"/>
+  </g>
+
+  <!-- Route pin -->
+  <g filter="url(#shadowA)">
+    <circle cx="166" cy="334" r="27" fill="white"/>
+    <path d="M166 319c-8 0-14 6-14 14 0 11 14 23 14 23s14-12 14-23c0-8-6-14-14-14Z" fill="#6B5ED3"/>
+    <circle cx="166" cy="333" r="4.5" fill="white"/>
+  </g>
+  <defs>
+    <filter id="shadowA" x="530" y="55" width="286" height="164" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse">
+      <feFlood flood-opacity="0" result="background"/>
+      <feColorMatrix in="SourceAlpha" result="alpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0"/>
+      <feOffset dy="9"/>
+      <feGaussianBlur stdDeviation="10"/>
+      <feComposite in2="alpha" operator="out"/>
+      <feColorMatrix type="matrix" values="0 0 0 0 0.11 0 0 0 0 0.2 0 0 0 0 0.34 0 0 0 0.13 0"/>
+      <feBlend in2="background" result="shadow"/>
+      <feBlend in="SourceGraphic" in2="shadow" result="shape"/>
+    </filter>
+    <filter id="shadowB" x="198" y="265" width="538" height="260" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="13" stdDeviation="13" flood-color="#384B71" flood-opacity="0.14"/>
+    </filter>
+  </defs>
+</svg>

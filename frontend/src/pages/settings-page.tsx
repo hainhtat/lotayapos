@@ -81,7 +81,8 @@ type Township = {
 };
 
 const control =
-  "rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none focus:border-[#1598ef] dark:border-white/10 dark:bg-[#121416] dark:text-slate-100";
+  "min-h-10 w-full min-w-0 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-[#0098FF] focus:ring-2 focus:ring-[#0098FF]/15 dark:border-white/10 dark:bg-[#121416] dark:text-slate-100";
+const primaryAction = "inline-flex min-h-10 items-center justify-center rounded-lg bg-[#171B23] px-4 text-sm font-semibold text-white transition hover:bg-[#252b36] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0098FF] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50";
 
 export type SettingsSection = "locations" | "shops" | "riders" | "reason-codes" | "users";
 
@@ -255,10 +256,10 @@ export function SettingsPage({ section = "locations" }: { section?: SettingsSect
 
   return (
     <div className="mx-auto max-w-[1200px]">
-      <h1 className="font-display text-3xl font-bold">{t("settings")}</h1>
-      <p className="mt-2 text-slate-500">{t("masterData", { defaultValue: "Operational master data" })}</p>
-      <nav aria-label={t("settingsSections")} className="mt-6 flex gap-2 overflow-x-auto pb-1">
-        {settingsSections.filter((item) => item.section !== "users" || user?.role === "SUPERADMIN").map((item) => <NavLink key={item.section} to={`/settings/${item.section}`} className={({isActive})=>`whitespace-nowrap rounded-xl px-4 py-2 text-sm font-bold ${isActive?"bg-[#eaf6ff] text-[#0787df] dark:bg-[#133044]":"bg-white text-slate-500 hover:bg-slate-50 dark:bg-white/5"}`}>{t(item.label)}</NavLink>)}
+      <h1 className="font-display text-2xl font-bold tracking-tight text-[#171B23] dark:text-white">{t("settings")}</h1>
+      <p className="mt-1 text-sm text-slate-500">{t("masterData", { defaultValue: "Operational master data" })}</p>
+      <nav aria-label={t("settingsSections")} className="mt-5 flex gap-1 overflow-x-auto border-b border-slate-200 pb-1 dark:border-white/10">
+        {settingsSections.filter((item) => item.section !== "users" || user?.role === "SUPERADMIN").map((item) => <NavLink key={item.section} to={`/settings/${item.section}`} className={({isActive})=>`whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-semibold transition ${isActive?"border-[#0098FF] text-[#171B23] dark:text-white":"border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-slate-200"}`}>{t(item.label)}</NavLink>)}
       </nav>
       {message && <p role="status" className="mt-4 rounded-xl bg-[#eaf6ff] p-3 text-sm font-semibold text-[#0787df]">{message}</p>}
       {query.isLoading ? (
@@ -268,8 +269,8 @@ export function SettingsPage({ section = "locations" }: { section?: SettingsSect
           {t("retry")}
         </button>
       ) : (
-        <div className="mt-8 grid gap-6 lg:grid-cols-2">
-          <section hidden={section !== "locations"} className="rounded-2xl bg-white p-6 shadow-sm dark:bg-[#181a1d] lg:col-span-2">
+        <div className="mt-5 grid gap-4 lg:grid-cols-2">
+          <section hidden={section !== "locations"} className="rounded-xl border border-slate-200 bg-white p-5 dark:border-white/10 dark:bg-[#181a1d] lg:col-span-2">
             <h2 className="font-display text-lg font-bold">{t("hubsAndZones", { defaultValue: "Hubs and zones" })}</h2>
             <div className="mt-4 flex gap-2">
               <input aria-label={t("newHubName")} value={hub} onChange={(e) => setHub(e.target.value)} className={`${control} flex-1`} placeholder={t("newHubName")} />
@@ -279,12 +280,12 @@ export function SettingsPage({ section = "locations" }: { section?: SettingsSect
                   mutation.mutate({ path: "hubs", body: { name: hub } });
                   setHub("");
                 }}
-                className="rounded-xl bg-[#1598ef] px-4 text-sm font-bold text-white"
+                className={primaryAction}
               >
                 {t("createHub")}
               </button>
             </div>
-            <div className="mt-3 grid grid-cols-[1fr_1fr_1fr_auto] gap-2">
+            <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1.5fr)_auto]">
               <input aria-label={t("zone")} value={zone.name} onChange={(e) => setZone((v) => ({ ...v, name: e.target.value }))} className={control} placeholder={t("zone")} />
               <select aria-label={t("hub")} value={zone.hubId} onChange={(e) => setZone((v) => ({ ...v, hubId: e.target.value }))} className={control}>
                 <option value="">{t("selectHub")}</option>
@@ -308,21 +309,22 @@ export function SettingsPage({ section = "locations" }: { section?: SettingsSect
                   mutation.mutate({ path: "zones", body: zone });
                   setZone({ name: "", hubId: "", townshipId: "" });
                 }}
-                className="rounded-xl bg-slate-900 px-4 text-sm font-bold text-white"
+                aria-label={t("createZone", { defaultValue: "Create zone" })}
+                className={`${primaryAction} justify-self-end`}
               >
                 +
               </button>
             </div>
-            <ul className="mt-5 space-y-2 text-sm">
+            <ul className="mt-5 max-h-80 space-y-2 overflow-auto pr-1 text-sm">
               {query.data?.hubs.map((h) => (
-                <li key={h.id} className="rounded-lg bg-slate-50 p-3 dark:bg-white/5">
+              <li key={h.id} className="rounded-lg border border-slate-100 bg-slate-50/70 p-3 dark:border-white/5 dark:bg-white/[0.03]">
                   <b>{h.name}</b>
                   <span className="ml-2 text-slate-500">{query.data?.zones.filter((z) => z.hubId === h.id).map((z) => z.name).join(", ") || "—"}</span>
                 </li>
               ))}
             </ul>
           </section>
-          <section hidden={section !== "shops"} className="rounded-2xl bg-white p-6 shadow-sm dark:bg-[#181a1d] lg:col-span-2">
+          <section hidden={section !== "shops"} className="rounded-xl border border-slate-200 bg-white p-5 dark:border-white/10 dark:bg-[#181a1d] lg:col-span-2">
             <h2 className="font-display text-lg font-bold">{t("onlineShops", { defaultValue: "Online shops" })}</h2>
             <div className="mt-4 flex gap-2">
               <input aria-label={t("shopName")} value={shop} onChange={(e) => setShop(e.target.value)} className={`${control} flex-1`} placeholder={t("shopName")} />
@@ -332,14 +334,14 @@ export function SettingsPage({ section = "locations" }: { section?: SettingsSect
                   mutation.mutate({ path: "shops", body: { name: shop } });
                   setShop("");
                 }}
-                className="rounded-xl bg-[#1598ef] px-4 text-sm font-bold text-white"
+                className={primaryAction}
               >
                 +
               </button>
             </div>
-            <ul className="mt-5 space-y-2 text-sm">
+            <ul className="mt-5 max-h-80 space-y-2 overflow-auto pr-1 text-sm">
               {query.data?.shops.map((s) => (
-                <li key={s.id} className="rounded-lg bg-slate-50 p-3 dark:bg-white/5">
+                <li key={s.id} className="rounded-lg border border-slate-100 bg-slate-50/70 p-3 text-sm font-medium dark:border-white/5 dark:bg-white/[0.03]">
                   {s.name}
                 </li>
               ))}

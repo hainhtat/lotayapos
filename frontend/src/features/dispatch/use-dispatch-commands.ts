@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { createIdempotencyKey } from "@/lib/idempotency-key";
 import { useMutation } from "@tanstack/react-query";
 import { ApiError, api, apiRaw } from "@/lib/api";
 import { resolveManifestPdfFilename } from "@/lib/content-disposition";
@@ -22,8 +23,8 @@ export function useDispatchCommands(state: ReturnType<typeof useDispatchState>) 
     onSuccess: async () => { setRescheduleOpen(false); setSelected([]); setMessage(t("rescheduleComplete")); await invalidateParcels(); },
   });
   const confirmReturns = useMutation({
-    mutationFn: () => { returnRequest.current ??= JSON.stringify({ parcelIds: selected, businessDate: returnDate, idempotencyKey: `bulk-return-${crypto.randomUUID()}` }); return api("/finance/os-returns/receive-bulk", { method: "POST", body: returnRequest.current }); },
-    onSuccess: async () => { returnRequest.current = null; setReturnOpen(false); setSelected([]); setMessage(t("osReturnReceived")); await invalidateParcels(); await Promise.all(["os-accounts", "ledger", "operations-return-queue"].map(key => queryClient.invalidateQueries({ queryKey: [key] }))); },
+    mutationFn: () => { returnRequest.current ??= JSON.stringify({ parcelIds: selected, businessDate: returnDate, idempotencyKey: `bulk-return-${createIdempotencyKey()}` }); return api<{ updatedCount: number }>("/finance/os-returns/receive-bulk", { method: "POST", body: returnRequest.current }); },
+    onSuccess: async (response) => { returnRequest.current = null; setReturnOpen(false); setSelected([]); setMessage(t("osReturnReceivedCount", { count: response.data.updatedCount })); await invalidateParcels(); await Promise.all(["os-accounts", "ledger", "operations-return-queue"].map(key => queryClient.invalidateQueries({ queryKey: [key] }))); },
     onError: error => { if (error instanceof ApiError && error.status && error.status >= 400 && error.status < 500) returnRequest.current = null; },
   });
 
@@ -303,7 +304,7 @@ export function useDispatchCommands(state: ReturnType<typeof useDispatchState>) 
       body: JSON.stringify({
         reason: unlinkReason.trim(),
         businessDate: hubBusinessDate(),
-        idempotencyKey: `unlink-${crypto.randomUUID()}`,
+        idempotencyKey: `unlink-${createIdempotencyKey()}`,
       }),
     }),
     onSuccess: async () => {

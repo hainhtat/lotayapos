@@ -232,6 +232,7 @@ export type ParcelListFilters = {
   zone?: string;
   township?: string;
   townshipId?: string;
+  townshipIds?: string[];
   districtId?: string;
   regionStateId?: string;
   dateFrom?: string;
@@ -418,6 +419,7 @@ export function buildParcelListWhere(scope: ActorScope, assignedToMe = false, fi
   if (filters.zone) conditions.push({ zone: filters.zone });
   if (filters.township) conditions.push(caseInsensitiveTextCondition("township", filters.township));
   if (filters.townshipId) conditions.push({ townshipId: filters.townshipId });
+  if (filters.townshipIds?.length) conditions.push({ townshipId: { in: filters.townshipIds } });
   if (filters.districtId) conditions.push({ townshipRelation: { districtId: filters.districtId } });
   if (filters.regionStateId) conditions.push({ townshipRelation: { district: { regionStateId: filters.regionStateId } } });
   if (filters.trackingNumber) conditions.push(caseInsensitiveTextCondition("trackingNumber", filters.trackingNumber));

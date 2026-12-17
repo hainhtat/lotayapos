@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createIdempotencyKey } from "@/lib/idempotency-key";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "@/app/auth";
@@ -82,9 +83,9 @@ export function OsAccountsPanel({ initialBatchId, initialHubId, onPaymentClose }
   };
   const send=async(correct:boolean)=>{
     const account=correct?historyShop:paying;
-    const body={shopId:account!.shop.id,hubId:account!.hubId,batchIds:selected,businessDate:form.date,wallets:{cash:Number(form.cash),kbzPay:Number(form.kbzPay),wavePay:Number(form.wavePay)},note:form.note.trim(),reference:form.reference.trim()||undefined,idempotencyKey:`os-payment-${crypto.randomUUID()}`};
+    const body={shopId:account!.shop.id,hubId:account!.hubId,batchIds:selected,businessDate:form.date,wallets:{cash:Number(form.cash),kbzPay:Number(form.kbzPay),wavePay:Number(form.wavePay)},note:form.note.trim(),reference:form.reference.trim()||undefined,idempotencyKey:`os-payment-${createIdempotencyKey()}`};
     const path=correct?`/finance/os-payments/${correcting!.id}/replace`:"/finance/os-payments";
-    const request=attempt.begin(path,correct?{hubId:account!.hubId,businessDate:form.date,reason:correctionReason.trim(),idempotencyKey:`replace-${crypto.randomUUID()}`,replacement:body}:body);
+    const request=attempt.begin(path,correct?{hubId:account!.hubId,businessDate:form.date,reason:correctionReason.trim(),idempotencyKey:`replace-${createIdempotencyKey()}`,replacement:body}:body);
     return api(request.path,{method:"POST",body:request.body});
   };
   const success=async()=>{

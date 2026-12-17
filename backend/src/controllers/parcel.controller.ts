@@ -14,6 +14,7 @@ export const list: RequestHandler = async (req, res) => {
   zone: typeof req.query.zone === "string" ? req.query.zone : undefined,
   township: typeof req.query.township === "string" ? req.query.township : undefined,
   townshipId: typeof req.query.townshipId === "string" ? req.query.townshipId : undefined,
+  townshipIds: typeof req.query.townshipIds === "string" ? req.query.townshipIds.split(",").map((id) => id.trim()) : undefined,
   districtId: typeof req.query.districtId === "string" ? req.query.districtId : undefined,
   regionStateId: typeof req.query.regionStateId === "string" ? req.query.regionStateId : undefined,
   dateFrom: typeof req.query.dateFrom === "string" ? req.query.dateFrom : undefined,

@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { createIdempotencyKey } from "@/lib/idempotency-key";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "@/lib/api";
@@ -34,7 +35,7 @@ export function HistoricalSettlementPanel() {
   const valid = /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) && reason.trim().length >= 3 && reason.trim().length <= 500;
   const submit = () => {
     if (busy || !preview || (!locked && (!valid || !preview.canApply))) return;
-    command.current ??= { fingerprint: preview.fingerprint, batchIds: preview.batches.map(b => b.id), retainedBatchIds: preview.retainedBatches.map(b => b.id), businessDate: date, reason: reason.trim(), idempotencyKey: crypto.randomUUID() };
+    command.current ??= { fingerprint: preview.fingerprint, batchIds: preview.batches.map(b => b.id), retainedBatchIds: preview.retainedBatches.map(b => b.id), businessDate: date, reason: reason.trim(), idempotencyKey: createIdempotencyKey() };
     setLocked(true); applying.mutate(command.current);
   };
   return <section className="mt-5 rounded-xl border border-amber-200 bg-white p-4 dark:bg-[#181a1d]">

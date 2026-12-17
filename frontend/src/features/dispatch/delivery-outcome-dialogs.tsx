@@ -1,5 +1,7 @@
 import { ModalPortal } from "@/components/modal-portal";
 import { X } from "lucide-react";
+import { Dialog } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
 import type { useDispatchController } from "./use-dispatch-controller";
 import { FailedWorkflowDialog } from "./failed-workflow-dialog";
 const control = "rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 outline-none transition focus:border-[#1598ef] focus:ring-2 focus:ring-[#1598ef]/20 dark:border-white/10 dark:bg-[#121416] dark:text-slate-100";
@@ -8,36 +10,36 @@ const OPS_CORRECTION_NOTE = "Ops correction";
 export function DeliveryOutcomeDialogs({ model }: { model: ReturnType<typeof useDispatchController> }) {
   const { t, reasonCode, deliveryChoice, setDeliveryChoice, paidToOs, setPaidToOs, bulkDeliveryChoice, setBulkDeliveryChoice, bulkPaidToOs, setBulkPaidToOs, selected, bulkActionsPending, includeDeliveryFee, setIncludeDeliveryFee, reasonPrompt, setReasonPrompt, rejectAsCancelled, setRejectAsCancelled, setReasonCode, reasonNote, setReasonNote, reasonList, reasonLabel, promptReasons, updateStatus, decideFailed, savePaidToOs, bulkPaidToOsHasLinkedParcel, applyStatusBulk } = model;
   return <>
-      {deliveryChoice && (
-        <ModalPortal><div role="dialog" aria-modal="true" aria-labelledby="delivery-choice-title" className="fixed inset-0 z-[100] grid place-items-center overflow-y-auto bg-black/40 p-4">
-          <div className="relative my-6 w-full max-w-md rounded-2xl bg-white p-6 shadow-xl dark:bg-[#181a1d]">
-            <button type="button" aria-label={t("close")} onClick={() => setDeliveryChoice(null)} className="absolute right-4 top-4 rounded-lg p-2 hover:bg-slate-100 dark:hover:bg-white/10"><X size={18}/></button>
-            <h2 id="delivery-choice-title" className="font-display text-xl font-bold">{t("recordDelivered")}</h2>
-            <p className="mt-2 text-sm text-slate-500">{t("recordDeliveredHelp")}</p>
-            {updateStatus.isError && <p role="alert" className="mt-4 rounded-xl bg-rose-50 p-3 text-sm font-semibold text-rose-700 dark:bg-rose-950/30 dark:text-rose-200">{updateStatus.error instanceof Error ? updateStatus.error.message : t("loadError")}</p>}
-            <div className="mt-5 grid gap-3">
-              <button type="button" onClick={() => updateStatus.mutate({ parcelId: deliveryChoice.id, status: "DELIVERED", collectionMode: "CASH_RECEIPT_EXCEPTION", note: OPS_CORRECTION_NOTE })} disabled={updateStatus.isPending} className="rounded-xl border border-[#1598ef] p-4 text-left hover:bg-sky-50 disabled:opacity-50 dark:hover:bg-sky-950/30"><span className="block font-bold text-[#0787df]">{t("deliveredRiderCollected")}</span><span className="mt-1 block text-sm text-slate-500">{t("deliveredRiderCollectedHelp")}</span></button>
-              <button type="button" onClick={() => { savePaidToOs.reset(); setDeliveryChoice(null); setPaidToOs(deliveryChoice); setIncludeDeliveryFee(false); }} className="rounded-xl border border-slate-200 p-4 text-left hover:bg-slate-50 dark:border-white/10 dark:hover:bg-white/5"><span className="block font-bold">{t("deliveredPaidToOs")}</span><span className="mt-1 block text-sm text-slate-500">{t("deliveredPaidToOsHelp")}</span></button>
-            </div>
-            <div className="mt-6 flex justify-end"><button type="button" onClick={() => setDeliveryChoice(null)} className={control}>{t("cancel")}</button></div>
-          </div>
-        </div></ModalPortal>
-      )}
+      <Dialog open={Boolean(deliveryChoice)} title={t("recordDelivered")} closeLabel={t("close")} onOpenChange={(open) => { if (!open) setDeliveryChoice(null); }} className="max-w-md">
+        {deliveryChoice && <>
+        <p className="text-sm text-[var(--color-text-secondary)]">{t("recordDeliveredHelp")}</p>
+        {updateStatus.isError && <p role="alert" className="mt-3 rounded-[var(--radius-medium)] border border-[var(--color-danger)]/20 bg-[var(--color-danger-subtle)] px-3 py-2 text-sm font-medium text-[var(--color-danger)]">{updateStatus.error instanceof Error ? updateStatus.error.message : t("loadError")}</p>}
+        <div className="mt-4 grid gap-2">
+          <Button type="button" variant="outlined" size="default" onClick={() => updateStatus.mutate({ parcelId: deliveryChoice.id, status: "DELIVERED", collectionMode: "CASH_RECEIPT_EXCEPTION", note: OPS_CORRECTION_NOTE })} disabled={updateStatus.isPending} className="!h-auto !min-h-[72px] justify-start whitespace-normal border-[var(--color-brand)]/50 p-3 text-left">
+            <span className="block w-full min-w-0 whitespace-normal"><span className="block font-semibold text-[var(--color-brand-strong)]">{t("deliveredRiderCollected")}</span><span className="mt-0.5 block text-xs font-normal leading-relaxed text-[var(--color-text-secondary)]">{t("deliveredRiderCollectedHelp")}</span></span>
+          </Button>
+          <Button type="button" variant="outlined" size="default" onClick={() => { savePaidToOs.reset(); setDeliveryChoice(null); setPaidToOs(deliveryChoice); setIncludeDeliveryFee(false); }} className="!h-auto !min-h-[72px] justify-start whitespace-normal p-3 text-left">
+            <span className="block w-full min-w-0 whitespace-normal"><span className="block font-semibold">{t("deliveredPaidToOs")}</span><span className="mt-0.5 block text-xs font-normal leading-relaxed text-[var(--color-text-secondary)]">{t("deliveredPaidToOsHelp")}</span></span>
+          </Button>
+        </div>
+        <div className="mt-3 flex justify-end"><Button type="button" variant="ghost" size="compact" onClick={() => setDeliveryChoice(null)}>{t("cancel")}</Button></div>
+        </>}
+      </Dialog>
 
-      {bulkDeliveryChoice && (
-        <ModalPortal><div role="dialog" aria-modal="true" aria-labelledby="bulk-delivery-choice-title" className="fixed inset-0 z-[100] grid place-items-center overflow-y-auto bg-black/40 p-4">
-          <div className="relative my-6 w-full max-w-md rounded-2xl bg-white p-6 shadow-xl dark:bg-[#181a1d]">
-            <button type="button" aria-label={t("close")} onClick={() => setBulkDeliveryChoice(false)} className="absolute right-4 top-4 rounded-lg p-2 hover:bg-slate-100 dark:hover:bg-white/10"><X size={18}/></button>
-            <h2 id="bulk-delivery-choice-title" className="font-display text-xl font-bold">{t("recordDelivered")}</h2>
-            <p className="mt-2 text-sm text-slate-500">{t("recordDeliveredHelp")}</p>
-            <div className="mt-5 grid gap-3">
-              <button type="button" onClick={() => { if (bulkActionsPending || !selected.length) return; setBulkDeliveryChoice(false); applyStatusBulk.mutate({ collectionMode: "CASH_RECEIPT_EXCEPTION" }); }} disabled={bulkActionsPending || !selected.length || applyStatusBulk.isPending} className="rounded-xl border border-[#1598ef] p-4 text-left hover:bg-sky-50 disabled:opacity-50 dark:hover:bg-sky-950/30"><span className="block font-bold text-[#0787df]">{t("deliveredRiderCollected")}</span><span className="mt-1 block text-sm text-slate-500">{t("deliveredRiderCollectedHelp")}</span></button>
-              <button type="button" onClick={() => { if (bulkActionsPending || !selected.length) return; setBulkDeliveryChoice(false); setBulkPaidToOs(true); setIncludeDeliveryFee(false); }} disabled={bulkActionsPending || !selected.length} className="rounded-xl border border-slate-200 p-4 text-left hover:bg-slate-50 disabled:opacity-50 dark:border-white/10 dark:hover:bg-white/5"><span className="block font-bold">{t("deliveredPaidToOs")}</span><span className="mt-1 block text-sm text-slate-500">{t("deliveredPaidToOsHelp")}</span></button>
-            </div>
-            <div className="mt-6 flex justify-end"><button type="button" onClick={() => setBulkDeliveryChoice(false)} className={control}>{t("cancel")}</button></div>
-          </div>
-        </div></ModalPortal>
-      )}
+      <Dialog open={bulkDeliveryChoice} title={t("recordDelivered")} closeLabel={t("close")} onOpenChange={(open) => { if (!open) setBulkDeliveryChoice(false); }} className="max-w-md">
+        {bulkDeliveryChoice && <>
+        <p className="text-sm text-[var(--color-text-secondary)]">{t("recordDeliveredHelp")}</p>
+        <div className="mt-4 grid gap-2">
+          <Button type="button" variant="outlined" size="default" onClick={() => { if (bulkActionsPending || !selected.length) return; setBulkDeliveryChoice(false); applyStatusBulk.mutate({ collectionMode: "CASH_RECEIPT_EXCEPTION" }); }} disabled={bulkActionsPending || !selected.length || applyStatusBulk.isPending} className="!h-auto !min-h-[72px] justify-start whitespace-normal border-[var(--color-brand)]/50 p-3 text-left">
+            <span className="block w-full min-w-0 whitespace-normal"><span className="block font-semibold text-[var(--color-brand-strong)]">{t("deliveredRiderCollected")}</span><span className="mt-0.5 block text-xs font-normal leading-relaxed text-[var(--color-text-secondary)]">{t("deliveredRiderCollectedHelp")}</span></span>
+          </Button>
+          <Button type="button" variant="outlined" size="default" onClick={() => { if (bulkActionsPending || !selected.length) return; setBulkDeliveryChoice(false); setBulkPaidToOs(true); setIncludeDeliveryFee(false); }} disabled={bulkActionsPending || !selected.length} className="!h-auto !min-h-[72px] justify-start whitespace-normal p-3 text-left">
+            <span className="block w-full min-w-0 whitespace-normal"><span className="block font-semibold">{t("deliveredPaidToOs")}</span><span className="mt-0.5 block text-xs font-normal leading-relaxed text-[var(--color-text-secondary)]">{t("deliveredPaidToOsHelp")}</span></span>
+          </Button>
+        </div>
+        <div className="mt-3 flex justify-end"><Button type="button" variant="ghost" size="compact" onClick={() => setBulkDeliveryChoice(false)}>{t("cancel")}</Button></div>
+        </>}
+      </Dialog>
 
       {bulkPaidToOs && (
         <ModalPortal><div role="dialog" aria-modal="true" aria-labelledby="bulk-paid-to-os-title" className="fixed inset-0 z-[100] grid place-items-center overflow-y-auto bg-black/40 p-4">

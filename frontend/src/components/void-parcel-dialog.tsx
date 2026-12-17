@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { createIdempotencyKey } from "@/lib/idempotency-key";
 import { useForm } from "react-hook-form";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -18,7 +19,7 @@ export function VoidParcelDialog({ parcel, batchId, finalized, onClose, onSucces
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const key = useRef(crypto.randomUUID());
+  const key = useRef(createIdempotencyKey());
   const preview = useQuery({ queryKey: ["parcel-void-preview", parcel.id], queryFn: () => api<VoidPreview>(`/parcels/${encodeURIComponent(parcel.id)}/void-preview`).then((result) => result.data), retry: false });
   const dialogRef = useRef<HTMLFormElement>(null);
   const reasonRef = useRef<HTMLTextAreaElement | null>(null);

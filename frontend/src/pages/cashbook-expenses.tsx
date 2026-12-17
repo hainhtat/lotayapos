@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { createIdempotencyKey } from "@/lib/idempotency-key";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "@/app/auth";
@@ -49,7 +50,7 @@ export function CashbookExpenses({ hubs = [] }: { hubs?: Hub[] }) {
     <Card className="mt-6">
       <h2 className="font-display text-lg font-bold">{t("cashbookExpenses")}</h2>
       <p className="mt-1 text-sm text-slate-500">{t("cashbookExpensesDescription")}</p>
-      <form onSubmit={(event) => { event.preventDefault(); if (requiresHub && !entry.hubId) return; if (!idempotencyKey.current) idempotencyKey.current = crypto.randomUUID(); post.mutate(); }} className="mt-5 grid gap-3 md:grid-cols-6">
+      <form onSubmit={(event) => { event.preventDefault(); if (requiresHub && !entry.hubId) return; if (!idempotencyKey.current) idempotencyKey.current = createIdempotencyKey(); post.mutate(); }} className="mt-5 grid gap-3 md:grid-cols-6">
         <Input aria-label={t("businessDate")} type="date" value={entry.businessDate} onChange={(event) => setEntry((value) => ({ ...value, businessDate: event.target.value }))} />
         {requiresHub && <Select aria-label={t("expenseHub")} required value={entry.hubId} onChange={(event) => setEntry((value) => ({ ...value, hubId: event.target.value }))}>
           <option value="">{t("selectHub")}</option>
@@ -64,14 +65,14 @@ export function CashbookExpenses({ hubs = [] }: { hubs?: Hub[] }) {
         </Select>
         <Input aria-label={t("amount")} required type="number" min="1" value={entry.amount} onChange={(event) => setEntry((value) => ({ ...value, amount: event.target.value }))} placeholder={t("amount")} />
         <Input aria-label={t("description")} required minLength={2} value={entry.description} onChange={(event) => setEntry((value) => ({ ...value, description: event.target.value }))} placeholder={t("description")} />
-        <Button disabled={post.isPending || (requiresHub && !entry.hubId)} className={`bg-[#1598ef] text-white ${requiresHub ? "md:col-start-6" : "md:col-start-5"}`}>{t("recordExpense")}</Button>
+        <Button variant="primary" size="default" disabled={post.isPending || (requiresHub && !entry.hubId)} className={requiresHub ? "md:col-start-6" : "md:col-start-5"}>{t("recordExpense")}</Button>
       </form>
       {user?.role === "SUPERADMIN" && <details className="mt-5"><summary className="cursor-pointer text-sm font-bold text-[#0787df]">{t("manageExpenseCategories")}</summary>
         <form onSubmit={(event) => { event.preventDefault(); createCategory.mutate(); }} className="mt-3 grid gap-2 md:grid-cols-4">
           <Input aria-label={t("categoryCode")} value={category.code} onChange={(event) => setCategory((value) => ({ ...value, code: event.target.value.toUpperCase().replace(/[^A-Z0-9]+/g, "_") }))} />
           <Input aria-label={t("reasonLabelEnglish")} value={category.nameEn} onChange={(event) => setCategory((value) => ({ ...value, nameEn: event.target.value }))} />
           <Input aria-label={t("reasonLabelMyanmar")} value={category.nameMy} onChange={(event) => setCategory((value) => ({ ...value, nameMy: event.target.value }))} />
-          <Button disabled={category.code.length < 2 || category.nameEn.length < 2 || !category.nameMy} className="border">{t("addCategory")}</Button>
+          <Button variant="outlined" size="default" disabled={category.code.length < 2 || category.nameEn.length < 2 || !category.nameMy}>{t("addCategory")}</Button>
         </form>
       </details>}
       <ul className="mt-5 divide-y dark:divide-white/10">{(expenses.data ?? []).map((expense) => <li key={expense.id} className="flex justify-between py-3 text-sm"><span><b>{localizedCategory(expense.category)}</b><span className="ml-2 text-slate-500">{expense.description} · {walletLabel(expense.wallet)}</span></span><b>{expense.amount.toLocaleString()} MMK</b></li>)}</ul>

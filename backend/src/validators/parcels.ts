@@ -1,5 +1,10 @@
 import { body, param, query } from "express-validator";
 
+export const parcelTownshipIdsValidation = query("townshipIds").optional().isString().trim().bail().custom((value: string) => {
+  const ids = value.split(",").map((id) => id.trim());
+  return ids.length > 0 && ids.length <= 50 && ids.every((id) => id.length > 0 && id.length <= 255) && new Set(ids).size === ids.length;
+}).withMessage("townshipIds must contain 1 to 50 unique, non-empty township IDs");
+
 export const parcelListValidation = [
   query("queue").optional().isIn(["to-assign", "with-riders", "rescheduled", "return-to-os", "overdue"]),
   query("sortBy").optional().isIn(["orderId", "trackingNumber", "pickupDate", "shopName", "customerName", "township", "deliveryFee", "codAmount", "riderName", "status"]),
@@ -13,6 +18,7 @@ export const parcelListValidation = [
   query("zone").optional().isString().trim().notEmpty(),
   query("township").optional().isString().trim().notEmpty(),
   query("townshipId").optional().isString().trim().notEmpty(),
+  parcelTownshipIdsValidation,
   query("districtId").optional().isString().trim().notEmpty(),
   query("regionStateId").optional().isString().trim().notEmpty(),
   query("dateFrom").optional().isISO8601(),

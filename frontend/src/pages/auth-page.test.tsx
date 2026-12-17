@@ -11,14 +11,29 @@ describe("AuthPage",()=>{
     vi.restoreAllMocks();
   });
 
-  it("keeps readable foregrounds on the white login card in dark mode",async()=>{
+  it("uses shared theme surfaces and keeps the delivery story available in dark mode",async()=>{
     document.documentElement.classList.add("dark");
     vi.stubGlobal("fetch",vi.fn().mockRejectedValue(new Error("offline")));
     render(<MemoryRouter><AuthProvider><AuthPage/></AuthProvider></MemoryRouter>);
     const heading=await screen.findByRole("heading",{name:"Log in"});
-    expect(heading.closest("form")).toHaveClass("text-slate-950");
-    expect(screen.getByRole("textbox",{name:/Email, username, or phone/})).toHaveClass("bg-white","text-slate-950");
+    expect(heading.closest("div")).toHaveClass("bg-[var(--color-surface)]");
+    expect(screen.getByLabelText("Email, username, or phone")).toHaveClass("form-control");
+    expect(screen.getByRole("heading",{name:"Every delivery, moving with clarity."})).toBeInTheDocument();
+    expect(screen.getByRole("img",{name:/Lotaya delivery rider/})).toHaveAttribute("src","/brand/login-logistics.webp");
     document.documentElement.classList.remove("dark");
+  });
+
+  it("toggles password visibility without changing the password value",async()=>{
+    vi.stubGlobal("fetch",vi.fn().mockRejectedValue(new Error("offline")));
+    render(<MemoryRouter><AuthProvider><AuthPage/></AuthProvider></MemoryRouter>);
+    await screen.findByRole("heading",{name:"Log in"});
+    const password=screen.getByLabelText("Password");
+    fireEvent.change(password,{target:{value:"secret123"}});
+    fireEvent.click(screen.getByRole("button",{name:"Show password"}));
+    expect(password).toHaveAttribute("type","text");
+    expect(password).toHaveValue("secret123");
+    fireEvent.click(screen.getByRole("button",{name:"Hide password"}));
+    expect(password).toHaveAttribute("type","password");
   });
   it("shows required validation without submitting",async()=>{
     const login=vi.fn();
@@ -65,5 +80,19 @@ describe("AuthPage",()=>{
     fireEvent.click(screen.getByRole("button",{name:"Sign in"}));
     await waitFor(()=>expect(screen.getByText("rider-destination")).toBeInTheDocument());
     expect(screen.queryByText("erp-destination")).not.toBeInTheDocument();
+  });
+
+  it("shows the existing authentication error and keeps the form available for retry",async()=>{
+    vi.stubGlobal("fetch",vi.fn(async(input:RequestInfo|URL)=>{
+      if(String(input).includes("/auth/refresh")) return {ok:false,status:401,json:async()=>({success:false})};
+      return {ok:false,status:401,json:async()=>({success:false,error:{message:"Invalid email or password"}})};
+    }));
+    render(<MemoryRouter><AuthProvider><AuthPage/></AuthProvider></MemoryRouter>);
+    await screen.findByRole("heading",{name:"Log in"});
+    fireEvent.change(screen.getByLabelText("Email, username, or phone"),{target:{value:"ops@example.com"}});
+    fireEvent.change(screen.getByLabelText("Password"),{target:{value:"incorrect"}});
+    fireEvent.click(screen.getByRole("button",{name:"Sign in"}));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invalid email or password");
+    expect(screen.getByRole("button",{name:"Sign in"})).toBeEnabled();
   });
 });

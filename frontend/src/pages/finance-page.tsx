@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { createIdempotencyKey } from "@/lib/idempotency-key";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -13,6 +14,7 @@ import { useAuth } from "@/app/auth";
 import { hubBusinessDate } from "@/lib/business-date";
 import { ModalPortal } from "@/components/modal-portal";
 import { TransactionsPanel } from "@/features/finance/transactions-panel";
+import { AuditorPendingReturnsPanel } from "@/components/auditor-pending-returns-panel";
 
 type Batch = {
   id: string;
@@ -48,7 +50,7 @@ function WalletAdjustmentDialog({ wallet, currentBalance, hubs, onClose, onSaved
   const [hubId, setHubId] = useState(hubs.length === 1 ? hubs[0].id : "");
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
-  const idempotencyKey = useRef(crypto.randomUUID());
+  const idempotencyKey = useRef(createIdempotencyKey());
   const actualAmount = Number(actual);
   const difference = Number.isInteger(actualAmount) && actualAmount >= 0 ? actualAmount - currentBalance : null;
   const requiresHub = user?.role === "SUPERADMIN";
@@ -73,6 +75,7 @@ function WalletAdjustmentDialog({ wallet, currentBalance, hubs, onClose, onSaved
 export function FinancePage() {
   const { t } = useTranslation();
   const { user } = useAuth();
+  const isAuditor = user?.role === "AUDITOR";
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -96,13 +99,14 @@ export function FinancePage() {
   const batches = useQuery({
     queryKey: ["operations-batches"],
     queryFn: () => api<Batch[]>("/operations/batches").then((r) => r.data),
-    enabled: tab === "overview",
+    enabled: tab === "overview" && !isAuditor,
   });
   const hubs = useQuery({ queryKey: ["master-data", "hubs"], queryFn: () => api<{ hubs: Hub[] }>("/master-data").then((response) => response.data.hubs), enabled: user?.role === "SUPERADMIN" });
 
   useEffect(() => {
-    setTab(resolveFinanceTab(searchParams, location.hash, location.pathname));
-  }, [searchParams, location.hash, location.pathname]);
+    const requested = resolveFinanceTab(searchParams, location.hash, location.pathname);
+    setTab(requested);
+  }, [searchParams, location.hash, location.pathname, isAuditor]);
 
   const selectTab = (next: FinanceTab) => {
     setTab(next);
@@ -153,7 +157,7 @@ export function FinancePage() {
             {t("transactionTab")}
           </button>
           <button id="finance-settlements-tab" type="button" role="tab" aria-controls="finance-settlements-panel" tabIndex={tab === "settlements" ? 0 : -1} aria-selected={tab === "settlements"} className={tabClass(tab === "settlements")} onClick={() => selectTab("settlements")}>
-            {t("financeOsAndRiders")}
+            {isAuditor ? t("osPendingReturns") : t("financeOsAndRiders")}
           </button>
         </div>
       </div>
@@ -189,9 +193,9 @@ export function FinancePage() {
             </div>
           </div>
           </section>
-          <OsCashbookOverview ledger={currentBalances.data ?? []} hubs={hubs.data ?? []} />
+          <OsCashbookOverview ledger={currentBalances.data ?? []} hubs={hubs.data ?? []} showLinks={!isAuditor} />
 
-          <details className="mt-6 rounded-2xl border border-amber-200 bg-white shadow-sm dark:border-amber-900/60 dark:bg-[#181a1d]">
+          {!isAuditor && <details className="mt-6 rounded-2xl border border-amber-200 bg-white shadow-sm dark:border-amber-900/60 dark:bg-[#181a1d]">
             <summary className="cursor-pointer list-none p-5 font-display font-bold">{t("reconciliationIssues")}</summary>
             <div className="border-t border-slate-100 dark:border-white/10">
               <PostPickupAdvancesPanel
@@ -202,7 +206,7 @@ export function FinancePage() {
                 onMessage={setMessage}
               />
             </div>
-          </details>
+          </details>}
 
           <section className="mt-6 rounded-2xl bg-white p-6 shadow-sm dark:bg-[#181a1d]">
             <div className="flex items-center justify-between">
@@ -270,13 +274,13 @@ export function FinancePage() {
               )}
             </div>
           </section>
-          <CashbookExpenses hubs={hubs.data ?? []} />
+          {!isAuditor && <CashbookExpenses hubs={hubs.data ?? []} />}
           {adjustingWallet && <WalletAdjustmentDialog wallet={adjustingWallet} currentBalance={walletBalance(adjustingWallet === "CASH" ? "WALLET_CASH" : adjustingWallet === "KBZ_PAY" ? "WALLET_KBZ_PAY" : "WALLET_WAVE_PAY")} hubs={hubs.data ?? []} onClose={() => setAdjustingWallet(null)} onSaved={() => setMessage(t("walletAdjustmentSaved"))} />}
         </div>
       ) : tab === "transactions" ? (
         <div id="finance-transactions-panel" role="tabpanel" aria-labelledby="finance-transactions-tab"><TransactionsPanel /></div>
       ) : (
-        <div id="finance-settlements-panel" role="tabpanel" aria-labelledby="finance-settlements-tab"><SettlementWorkspaces /></div>
+        <div id="finance-settlements-panel" role="tabpanel" aria-labelledby="finance-settlements-tab">{isAuditor ? <AuditorPendingReturnsPanel /> : <SettlementWorkspaces />}</div>
       )}
     </div>
   );

@@ -19,7 +19,6 @@ const ReportsPage = lazy(() => import("@/pages/reports-page").then((module) => (
 const ProfilePage = lazy(() => import("@/pages/profile-page").then((module) => ({ default: module.ProfilePage })));
 const BatchDetailPage = lazy(() => import("@/pages/batch-detail-page").then((module) => ({ default: module.BatchDetailPage })));
 const RiderAppPage = lazy(() => import("@/pages/rider-app-page").then((module) => ({ default: module.RiderAppPage })));
-
 function RouteLoading() {
   const { t } = useTranslation();
   return <div role="status" className="grid min-h-screen place-items-center text-sm text-slate-500">{t("loading")}</div>;
@@ -38,15 +37,20 @@ function Protected() {
   if (user.role === "RIDER" && location.pathname !== "/rider-app") {
     return <Navigate to="/rider-app" replace />;
   }
-  if (user.role !== "RIDER" && location.pathname !== "/rider-app" && !canAccessRoute(user.role, location.pathname)) {
+  if (user.role !== "RIDER" && location.pathname !== "/rider-app" && !canAccessRoute(user.role, location.pathname, location.search, location.hash)) {
     return <Navigate to={roleHome(user.role)} replace />;
   }
   return <Outlet />;
 }
 
 function OperationsRedirect() {
-  const { search } = useLocation();
-  return <Navigate to={`/operations/dispatch${search}`} replace />;
+  const { search, hash } = useLocation();
+  return <Navigate to={`/operations/dispatch${search}${hash}`} replace />;
+}
+
+function SettingsRedirect() {
+  const { search, hash } = useLocation();
+  return <Navigate to={`/settings/locations${search}${hash}`} replace />;
 }
 
 export const router = createBrowserRouter([
@@ -75,7 +79,7 @@ export const router = createBrowserRouter([
           { path: "finance/expenses", element: lazyElement(<FinancePage />) },
           { path: "finance/rider-compensation-rules", element: lazyElement(<RiderCompensationRulesPage />) },
           { path: "reports", element: lazyElement(<ReportsPage />) },
-          { path: "settings", element: <Navigate to="/settings/locations" replace /> },
+          { path: "settings", element: <SettingsRedirect /> },
           { path: "settings/locations", element: lazyElement(<SettingsPage section="locations" />) },
           { path: "settings/shops", element: lazyElement(<SettingsPage section="shops" />) },
           { path: "settings/riders", element: lazyElement(<SettingsPage section="riders" />) },

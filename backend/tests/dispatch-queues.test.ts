@@ -56,4 +56,19 @@ describe("dispatch work queues", () => {
       { status: "OUT_FOR_DELIVERY" },
     ] });
   });
+
+  test("matches any selected township while AND-composing other filters", () => {
+    expect(buildParcelListWhere(scope, false, { townshipIds: ["township-a", "township-b"], batchId: "batch-a" })).toEqual({ AND: [
+      { batch: { hubId: "hub-a" } },
+      { batchId: "batch-a" },
+      { townshipId: { in: ["township-a", "township-b"] } },
+    ] });
+  });
+
+  test("keeps legacy scalar township filtering unchanged", () => {
+    expect(buildParcelListWhere(scope, false, { townshipId: "township-a" })).toEqual({ AND: [
+      { batch: { hubId: "hub-a" } },
+      { townshipId: "township-a" },
+    ] });
+  });
 });

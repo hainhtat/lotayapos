@@ -61,13 +61,14 @@ describe("Link suggestions", () => {
     show();
 
     expect(screen.getByRole("heading", { name: "Possible linked deliveries" })).toBeVisible();
-    expect(screen.getByText("Possible matches use the same shop, customer name and phone. Nothing is linked automatically.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Review suggestions" })).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText(/suggestions available/)).not.toBeInTheDocument();
     expect(screen.queryByText("Customer", { selector: "p" })).not.toBeInTheDocument();
     expect(apiMock).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Review suggestions" }));
     expect(await screen.findByText("Customer", { selector: "p" })).toBeVisible();
+    expect(screen.getByText(/suggestions never link parcels automatically/)).toBeVisible();
     expect(screen.getByText("1 suggestions available")).toBeVisible();
     expect(apiMock.mock.calls.filter(([path]) => path.endsWith("link-suggestions"))).toHaveLength(1);
     expect(apiMock).not.toHaveBeenCalledWith("/operations/parcels/link", expect.anything());
